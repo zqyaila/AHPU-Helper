@@ -1,0 +1,536 @@
+<script setup lang="ts">
+/**
+ * 选课（新教务 xjwxt stdElectCourse）：轮次说明、课程/教学班列表、余量与选课/退选。
+ */
+import { computed, onMounted, ref } from 'vue'
+import { goBack } from '@/nav'
+import { showConfirm } from '@/core/ui/dialog'
+import { withJw, ensureJw } from '@/core/auth/tickets'
+import {
+  getElectNotice,
+  getElectDefault,
+  getElectLessons,
+  getElectCounts,
+  electLesson,
+  type ElectNotice,
+  type ElectLesson
+} from './api'
+
+const WD = ['一', '二', '三', '四', '五', '六', '日']
+
+const loading = ref(true)
+const reloading = ref(false)
+const err = ref('')
+const notice = ref<ElectNotice | null>(null)
+const profileId = ref('')
+const lessons = ref<ElectLesson[]>([])
+const keyword = ref('')
+const busyId = ref(0)
+const msg = ref('')
+const msgOk = ref(true)
+let msgTimer: number | undefined
+
+const elected = computed(() => lessons.value.filter((l) => l.elected))
+
+const filtered = computed(() => {
+  const k = keyword.value.trim().toLowerCase()
+  if (!k) return lessons.value
+  return lessons.value.filter((l) =>
+    [l.name, l.sub, l.teachers, l.code, l.no, l.courseType].join(' ').toLowerCase().includes(k)
+  )
+})
+
+function showMsg(text: string, ok: boolean) {
+  msg.value = text
+  msgOk.value = ok
+  if (msgTimer) clearTimeout(msgTimer)
+  msgTimer = window.setTimeout(() => {
+    if (msg.value === text) msg.value = ''
+  }, 5000)
+}
+
+function arrangeText(l: ElectLesson): string[] {
+  if (!l.arrange.length) return ['时间未排（以教务通知为准）']
+  return l.arrange.map((a) => {
+    const day = a.day >= 1 && a.day <= 7 ? `周${WD[a.day - 1]}` : '时间'
+    const units = a.end > a.start ? `${a.start}-${a.end}节` : `${a.start}节`
+    const w = a.weeksText ? `${a.weeksText}周` : ''
+    return [day, units, w, a.startTime ? `${a.startTime}-${a.endTime}` : '', a.room].filter(Boolean).join(' ')
+  })
+}
+
+function quota(l: ElectLesson): { text: string; full: boolean } {
+  if (!l.lc && !l.sc) return { text: '名额待查', full: false }
+  if (l.lc >= 1000) return { text: `已选 ${l.sc} · 名额充足`, full: false }
+  if (l.lc > 0 && l.sc >= l.lc) return { text: `已满 ${l.sc}/${l.lc}`, full: true }
+  return { text: `已选 ${l.sc}/${l.lc} · 余 ${Math.max(0, l.lc - l.sc)}`, full: false }
+}
+
+async function load(force = false) {
+  loading.value = true
+  err.value = ''
+  try {
+    await withJw(async (cred) => {
+      if (force) await ensureJw(true)
+      const n = await getElectNotice(cred)
+      notice.value = n
+      profileId.value = n.profileId
+      if (!n.profileId) {
+        lessons.value = []
+        return
+      }
+      const def = await getElectDefault(cred, n.profileId)
+      const [raw, counts] = await Promise.all([
+        getElectLessons(cred, n.profileId, new Set([...(def.electedIds || []).map(Number), ...def.taked.map((x) => x.id)])),
+        getElectCounts(cred, def.projectId, def.semesterId).catch(() => ({} as Record<string, { sc: number; lc: number }>))
+      ])
+      const seen = new Set(raw.map((x) => x.id))
+      const list = [...raw]
+      // 已选但不在候选列表里的也带上（避免"选了却看不到"）
+      for (const t of def.taked) if (!seen.has(t.id)) list.push(t)
+      for (const l of list) {
+        const c = counts[String(l.id)]
+        if (c) {
+          l.sc = c.sc
+          l.lc = c.lc
+        }
+      }
+      list.sort((a, b) => a.name.localeCompare(b.name, 'zh') || (a.sub || '').localeCompare(b.sub || '', 'zh') || a.no.localeCompare(b.no))
+      lessons.value = list
+    })
+  } catch (e: any) {
+    err.value = String(e?.message || e)
+  }
+  loading.value = false
+}
+
+async function reloadAll() {
+  if (reloading.value) return
+  reloading.value = true
+  err.value = ''
+  try {
+    await ensureJw(true)
+  } catch (e: any) {
+    err.value = `重新登录教务失败：${String(e?.message || e)}`
+    reloading.value = false
+    return
+  }
+  await load(true)
+  reloading.value = false
+}
+
+async function act(l: ElectLesson, elect: boolean) {
+  if (busyId.value) return
+  const label = l.sub ? `${l.name}（${l.sub}）` : l.name
+  const sure = await showConfirm({
+    title: elect ? '确认选课' : '确认退选',
+    message: `${label} · ${l.no}\n\n${elect ? '选上后可在选课时间内退选。' : '退选后名额会释放。'}`,
+    danger: !elect,
+    okText: elect ? '选这门课' : '退选'
+  })
+  if (!sure) return
+  busyId.value = l.id
+  msg.value = ''
+  try {
+    const r = await withJw((cred) => electLesson(cred, profileId.value, l.id, elect))
+    showMsg(r.message, r.ok)
+    if (r.ok) await load(false)
+  } catch (e: any) {
+    showMsg(String(e?.message || e), false)
+  }
+  busyId.value = 0
+}
+
+onMounted(() => load())
+</script>
+
+<template>
+  <div class="page-plain el-page">
+    <header class="hd">
+      <button class="back" aria-label="返回" @click="goBack('/edu')">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5-7 7 7 7" /></svg>
+      </button>
+      <h1>选课</h1>
+      <button class="reload" :disabled="reloading" aria-label="刷新选课" @click="reloadAll">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" :class="{ spin: reloading }">
+          <path d="M20 11a8 8 0 1 0-2.3 5.7" />
+          <path d="M20 5v6h-6" />
+        </svg>
+      </button>
+    </header>
+
+    <div class="wrap">
+      <p v-if="err" class="warn">{{ err }}</p>
+      <p v-if="msg" class="msg" :class="{ bad: !msgOk }">{{ msg }}</p>
+
+      <!-- 轮次说明 -->
+      <section v-if="notice" class="notice">
+        <b v-if="notice.title" class="n-title">{{ notice.title }}</b>
+        <div v-for="(r, i) in notice.rounds" :key="i" class="n-line">{{ r }}</div>
+        <p v-if="notice.limits" class="n-small">限制：{{ notice.limits }}</p>
+        <p v-if="notice.notice" class="n-small">注意：{{ notice.notice }}</p>
+      </section>
+
+      <p v-if="loading && !lessons.length" class="empty">正在加载选课数据…</p>
+      <p v-else-if="notice && !profileId" class="empty">{{ notice.text || '当前没有开放的选课轮次。' }}</p>
+
+      <template v-if="profileId">
+        <!-- 已选 -->
+        <section v-if="elected.length" class="taken">
+          <div class="sec-t">已选（{{ elected.length }}）</div>
+          <div v-for="l in elected" :key="'t' + l.id" class="t-row">
+            <span class="t-n">
+              <b>{{ l.name }}<em v-if="l.sub"> · {{ l.sub }}</em></b>
+              <small>{{ l.no }} · {{ l.teachers || '—' }}</small>
+            </span>
+            <button class="t-btn" :disabled="!!busyId || !l.withdrawable" @click="act(l, false)">
+              {{ !l.withdrawable ? '不可退' : busyId === l.id ? '处理中…' : '退选' }}
+            </button>
+          </div>
+        </section>
+
+        <!-- 搜索 -->
+        <div class="search">
+          <input v-model="keyword" type="search" placeholder="搜索课程名 / 教师 / 课程序号" />
+          <span v-if="keyword" class="clr" @click="keyword = ''">×</span>
+        </div>
+
+        <!-- 课程列表 -->
+        <section class="list">
+          <div class="sec-t">可选课程（{{ filtered.length }}）</div>
+          <p v-if="!filtered.length && !loading" class="empty">没有匹配的课程。</p>
+          <article v-for="l in filtered" :key="l.id" class="l-row" :class="{ elected: l.elected }">
+            <div class="c-head">
+              <div class="c-name">
+                <b>{{ l.name }}</b>
+                <em v-if="l.sub"> · {{ l.sub }}</em>
+                <span v-if="l.elected" class="badge">已选</span>
+              </div>
+              <div class="c-sub">
+                <span>{{ l.credits }} 学分</span>
+                <span v-if="l.teachers">{{ l.teachers }}</span>
+                <span v-if="l.campus">{{ l.campus }}</span>
+                <span>{{ l.no }}</span>
+              </div>
+            </div>
+            <div class="c-times">
+              <div v-for="(t, i) in arrangeText(l)" :key="i" class="c-time">{{ t }}</div>
+            </div>
+            <p v-if="l.remark" class="c-remark">备注：{{ l.remark }}</p>
+            <div class="c-foot">
+              <span class="quota" :class="{ full: quota(l).full }">{{ quota(l).text }}</span>
+              <button
+                class="act"
+                :class="{ off: l.elected }"
+                :disabled="!!busyId || (!l.elected && quota(l).full)"
+                @click="act(l, !l.elected)"
+              >
+                {{ busyId === l.id ? '处理中…' : l.elected ? (l.withdrawable ? '退选' : '已选') : quota(l).full ? '已满' : '选课' }}
+              </button>
+            </div>
+          </article>
+        </section>
+      </template>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.el-page {
+  background: var(--md-surface-1);
+  min-height: 100vh;
+}
+.hd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: calc(var(--safe-top) + 14px) 20px 12px;
+  border-bottom: 1.5px solid var(--md-on-surface);
+}
+.hd h1 {
+  flex: 1;
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+}
+.back,
+.reload {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--md-on-surface-2);
+  padding: 0;
+}
+.reload:disabled {
+  opacity: 0.5;
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.wrap {
+  padding: 0 20px calc(28px + var(--safe-bottom));
+}
+.warn {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--md-error);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.msg {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  background: var(--md-success-container);
+  color: var(--md-on-success-container);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.msg.bad {
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+}
+.notice {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-left: 3px solid var(--md-on-surface);
+  background: var(--md-surface-2);
+  border-radius: 0 6px 6px 0;
+}
+.n-title {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--md-on-surface);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.n-line {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--md-on-surface-2);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.n-small {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--md-on-surface-3);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.empty {
+  margin: 16px 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--md-on-surface-3);
+  white-space: pre-line;
+}
+.sec-t {
+  margin: 16px 0 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: var(--md-on-surface-2);
+}
+.t-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--md-outline);
+}
+.t-n {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.t-n b {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--md-on-surface);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.t-n b em {
+  font-style: normal;
+  color: var(--md-on-surface-2);
+}
+.t-n small {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--md-on-surface-3);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.t-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 5px;
+  border: 1px solid var(--md-outline);
+  background: transparent;
+  color: var(--md-on-surface-2);
+  font-size: 12px;
+}
+.t-btn:disabled {
+  opacity: 0.5;
+}
+.search {
+  position: relative;
+  margin-top: 14px;
+}
+.search input {
+  width: 100%;
+  height: 40px;
+  padding: 0 32px 0 12px;
+  border: 1px solid var(--md-outline);
+  border-radius: 8px;
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  font-size: 13px;
+  outline: none;
+}
+.search input:focus {
+  border-color: var(--md-primary);
+}
+.clr {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 18px;
+  color: var(--md-on-surface-3);
+  padding: 2px 4px;
+}
+.l-row {
+  padding: 12px 0 12px;
+  border-bottom: 1px solid var(--md-outline);
+  /* 行样式独立命名（l-row）：避开全局 .card 卡片框与主题的通用 .card 规则 */
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+.l-row.elected {
+  border-left: 2px solid var(--md-primary);
+  padding-left: 10px;
+}
+.c-name {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px;
+  font-size: 14.5px;
+  color: var(--md-on-surface);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.c-name b {
+  font-weight: 650;
+}
+.c-name em {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--md-on-surface-2);
+}
+.badge {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  vertical-align: 1px;
+}
+.c-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--md-on-surface-3);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.c-times {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.c-time {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--md-on-surface-2);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.c-remark {
+  margin: 5px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--md-on-warning-container);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.c-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 9px;
+}
+.quota {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--md-success);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.quota.full {
+  color: var(--md-on-surface-3);
+}
+.act {
+  flex: none;
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 6px;
+  border: 1px solid var(--md-primary);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.act.off {
+  background: transparent;
+  border-color: var(--md-outline);
+  color: var(--md-on-surface-2);
+  font-weight: 500;
+}
+.act:disabled {
+  opacity: 0.5;
+}
+</style>

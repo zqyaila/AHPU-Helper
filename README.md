@@ -45,6 +45,7 @@
 - 系统要求：Android 5.1 及以上
 - 最新版本：**v4.1.2**
 - 下载地址：[erke-v4.1.2.apk](https://pub-fda265d7c7ad469f8c42e7fc2505d59b.r2.dev/erke-v4.1.2.apk)
+- 也可以在 [Releases](https://github.com/zqyaila/AHPU-Helper/releases) 页面下载安装包。
 - 安装时如提示「未知来源」，请允许浏览器或文件管理器安装未知应用。
 - 已安装旧版本的同学无需重新下载，打开应用即可收到更新提示，也可以在「我的」页点击「检查更新」。
 
