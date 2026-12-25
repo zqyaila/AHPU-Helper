@@ -1,10 +1,17 @@
 <script setup lang="ts">
 /**
  * 应用更新弹窗（状态与流程在 updatePrompt.ts）。
- * 比普通确认框更正式一点：版本号大字、更新说明列表、按钮带下载线路探测的进行中状态。
+ * 比普通确认框更正式一点：版本号大字、更新说明列表、下载进度/速度/剩余时间。
+ * 下载中可「后台下载」关掉弹窗继续下，也可「中断下载」保留进度稍后继续。
  */
 import { computed } from 'vue'
-import { updatePrompt, closeUpdatePrompt, startUpdate } from '@/updatePrompt'
+import {
+  updatePrompt,
+  closeUpdatePrompt,
+  startUpdate,
+  pauseUpdate,
+  installUpdate
+} from '@/updatePrompt'
 
 const p = computed(() => updatePrompt)
 
@@ -21,6 +28,64 @@ const parsed = computed(() => {
     else paras.push(clean(line))
   }
   return { bullets, paras }
+})
+
+const pct = computed(() => Math.max(0, Math.min(100, Math.round(p.value.progress))))
+
+function fmtBytes(n: number): string {
+  if (!(n > 0)) return '0 KB'
+  return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+}
+
+const speedText = computed(() => {
+  const s = p.value.speed
+  if (!(s > 0)) return ''
+  if (s >= 1048576) return `${(s / 1048576).toFixed(1)} MB/s`
+  return `${Math.max(1, Math.round(s / 1024))} KB/s`
+})
+
+const etaText = computed(() => {
+  const s = p.value.speed
+  const total = p.value.total
+  const received = p.value.received
+  if (!(s > 0) || !(total > 0) || received >= total) return ''
+  const sec = Math.max(1, Math.round((total - received) / s))
+  if (sec < 60) return `剩余约 ${sec} 秒`
+  return `剩余约 ${Math.floor(sec / 60)} 分 ${sec % 60} 秒`
+})
+
+const detail = computed(() => {
+  if (p.value.phase === 'downloading') {
+    if (!(p.value.total > 0)) return '正在连接更新服务器…'
+    const parts = [`已下载 ${fmtBytes(p.value.received)} / ${fmtBytes(p.value.total)}`]
+    if (speedText.value) parts.push(speedText.value)
+    if (etaText.value) parts.push(etaText.value)
+    return parts.join(' · ')
+  }
+  if (p.value.phase === 'paused') {
+    return p.value.total > 0
+      ? `已中断下载，已保留 ${pct.value}%（${fmtBytes(p.value.received)} / ${fmtBytes(p.value.total)}）`
+      : '已中断下载'
+  }
+  if (p.value.phase === 'done') {
+    return p.value.total > 0 ? `安装包已下载完成（${fmtBytes(p.value.total)}）` : '安装包已下载完成'
+  }
+  return ''
+})
+
+const tip = computed(() => {
+  switch (p.value.phase) {
+    case 'downloading':
+      return '可以点「后台下载」关闭弹窗，下载会在后台继续；完成后通知栏点击安装'
+    case 'paused':
+      return '已下载的部分会保留，点「继续下载」会从断点接着下'
+    case 'done':
+      return '点「立即安装」打开系统安装器；如果没有自动弹出，可在通知栏点击安装通知'
+    case 'error':
+      return '已下载的部分会保留，点「重试」会从断点继续'
+    default:
+      return '应用内多线程下载并支持断点续传，完成后打开系统安装器'
+  }
 })
 </script>
 
@@ -56,24 +121,44 @@ const parsed = computed(() => {
               </div>
             </template>
 
-            <div v-if="p.busy && p.stage" class="upd-status">
-              <span class="spinner" />
-              <span>{{ p.stage }}</span>
+            <div v-if="p.phase === 'downloading' || p.phase === 'paused' || p.phase === 'done'" class="upd-progress">
+              <div v-if="p.phase === 'downloading'" class="upd-status">
+                <span class="spinner" />
+                <span>正在下载更新</span>
+              </div>
+              <div class="upd-bar">
+                <i :style="{ width: pct + '%' }" />
+              </div>
+              <p class="upd-detail">{{ detail }}</p>
             </div>
-            <div v-if="p.busy && p.progress >= 0" class="upd-bar">
-              <i :style="{ width: p.progress + '%' }" />
-            </div>
+
             <p v-if="p.error" class="upd-err">{{ p.error }}</p>
           </div>
 
           <div class="upd-foot">
             <div class="upd-acts">
-              <button class="upd-btn ghost" :disabled="p.busy" @click="closeUpdatePrompt()">稍后再说</button>
-              <button class="upd-btn main" :disabled="p.busy" @click="startUpdate()">
-                {{ p.busy ? (p.progress >= 0 ? p.progress + '%' : '处理中…') : '立即更新' }}
-              </button>
+              <template v-if="p.phase === 'ready'">
+                <button class="upd-btn ghost" @click="closeUpdatePrompt()">稍后再说</button>
+                <button class="upd-btn main" @click="startUpdate()">立即更新</button>
+              </template>
+              <template v-else-if="p.phase === 'downloading'">
+                <button class="upd-btn ghost" @click="closeUpdatePrompt()">后台下载</button>
+                <button class="upd-btn danger" @click="pauseUpdate()">中断下载</button>
+              </template>
+              <template v-else-if="p.phase === 'paused'">
+                <button class="upd-btn ghost" @click="closeUpdatePrompt()">稍后再说</button>
+                <button class="upd-btn main" @click="startUpdate()">继续下载</button>
+              </template>
+              <template v-else-if="p.phase === 'done'">
+                <button class="upd-btn ghost" @click="closeUpdatePrompt()">关闭</button>
+                <button class="upd-btn main" @click="installUpdate()">立即安装</button>
+              </template>
+              <template v-else>
+                <button class="upd-btn ghost" @click="closeUpdatePrompt()">稍后再说</button>
+                <button class="upd-btn main" @click="startUpdate()">重试</button>
+              </template>
             </div>
-            <p class="upd-tip">在应用内下载新包并打开系统安装器，覆盖安装即可</p>
+            <p class="upd-tip">{{ tip }}</p>
           </div>
         </div>
       </div>
@@ -235,12 +320,18 @@ const parsed = computed(() => {
   word-break: break-word;
 }
 
+.upd-progress {
+  margin-top: 12px;
+  padding: 11px 12px 12px;
+  border-radius: 16px;
+  background: var(--md-surface-2);
+}
+
 .upd-status {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
-  margin-top: 12px;
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--md-on-surface-2);
@@ -251,10 +342,10 @@ const parsed = computed(() => {
 
 .upd-bar {
   height: 7px;
-  margin: 10px auto 0;
-  width: 86%;
+  margin: 8px auto 0;
+  width: 100%;
   border-radius: 999px;
-  background: var(--md-surface-2);
+  background: color-mix(in srgb, var(--md-outline) 28%, transparent);
   overflow: hidden;
 }
 .upd-bar i {
@@ -263,6 +354,17 @@ const parsed = computed(() => {
   border-radius: 999px;
   background: var(--md-primary);
   transition: width 0.18s linear;
+}
+
+.upd-detail {
+  margin: 7px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--md-on-surface-3);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .spinner {
@@ -334,6 +436,10 @@ const parsed = computed(() => {
 .upd-btn.ghost {
   background: var(--md-surface-2);
   color: var(--md-on-surface-2);
+}
+.upd-btn.danger {
+  background: var(--md-error-container);
+  color: var(--md-error);
 }
 .upd-btn.main {
   background: var(--md-primary);

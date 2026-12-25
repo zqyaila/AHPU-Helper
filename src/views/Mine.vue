@@ -5,9 +5,11 @@ import Glyph from '@/components/Glyph.vue'
 import { useRouter } from 'vue-router'
 import { getUserDetail, getMem, getGradeList, getMyPendingEval } from '@/api'
 import { currentAccount, currentUid } from '@/store/account'
+import { allFavorites } from '@/store/favorite'
+import { cancelNativeSchedule } from '@/autoEnrol'
 import { settings } from '@/store/settings'
 import { showConfirm } from '@/core/ui/dialog'
-import { checkUpdate } from '@/updatePrompt'
+import { checkUpdate, updatePrompt } from '@/updatePrompt'
 
 import pkg from '../../package.json'
 
@@ -62,6 +64,16 @@ function go(p: string) {
 
 /** 手动检查更新：结果提示与更新弹窗沿用设置页那一套 */
 const checkingUpd = ref(false)
+/** 检查更新入口的副标题：反映后台下载/已下载/已中断状态，点一下都能回到更新弹窗 */
+const updText = computed(() => {
+  if (checkingUpd.value) return '检查中…'
+  const p = updatePrompt
+  if (p.phase === 'downloading') return p.total > 0 ? `正在下载 ${p.progress}%` : '正在连接更新…'
+  if (p.phase === 'paused') return p.progress > 0 ? `已中断 ${p.progress}% · 点击继续` : '下载已中断 · 点击继续'
+  if (p.phase === 'done') return '已下载 · 点击安装'
+  if (p.phase === 'error') return '下载失败 · 点击重试'
+  return `当前 v${APP_VERSION}`
+})
 async function doCheckUpdate() {
   if (checkingUpd.value) return
   checkingUpd.value = true
@@ -80,6 +92,11 @@ async function logout() {
     okText: '退出'
   })
   if (!ok) return
+  const acc = currentAccount.value
+  // 账号本身留着（收藏、设置都不动），只把登录态和它排着的后台报名停掉
+  if (acc) {
+    for (const f of allFavorites(acc.id)) cancelNativeSchedule(f.acid, acc.id)
+  }
   localStorage.removeItem('erke.current.v1')
   location.reload()
 }
@@ -165,7 +182,7 @@ async function logout() {
       <button class="mi" :disabled="checkingUpd" @click="doCheckUpdate">
         <span class="mi-ic"><Glyph name="refresh" /></span>
         <span class="mi-t">检查更新</span>
-        <span class="mi-x">{{ checkingUpd ? '检查中…' : `当前 v${APP_VERSION}` }}</span>
+        <span class="mi-x">{{ updText }}</span>
         <Glyph name="arrow" :size="15" />
       </button>
       <button class="mi" @click="go('/feedback')">

@@ -6,7 +6,7 @@ import { App as CapApp } from '@capacitor/app'
 import TabBar from '@/components/TabBar.vue'
 import ThemeWelcome from '@/core/ui/ThemeWelcome.vue'
 import { loadEnv, multiUser } from '@/env'
-import { checkUpdate, updatePrompt, closeUpdatePrompt } from '@/updatePrompt'
+import { checkUpdate, updatePrompt, closeUpdatePrompt, restoreUpdateTask } from '@/updatePrompt'
 import AppDialog from '@/core/ui/AppDialog.vue'
 import UpdateDialog from '@/components/UpdateDialog.vue'
 import { dialogState, settleDialog } from '@/core/ui/dialog'
@@ -145,6 +145,8 @@ onMounted(async () => {
   if (!Capacitor.isNativePlatform()) return
 
   watchBackButton()
+  // 恢复上次未完成/已下载好的更新（后台下载完成会弹窗提示安装）
+  void restoreUpdateTask()
 
   try {
     const today = todayKey()
