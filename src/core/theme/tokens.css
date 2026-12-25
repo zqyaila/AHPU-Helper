@@ -1,0 +1,112 @@
+/* 默认主题（瑞士日程）兜底变量：主题引擎挂载前/无自定义主题包时使用。
+   具体值见 modules/theme/packs/default.json，两者保持一致。 */
+:root {
+  --md-primary: #c53723;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #f6e3df;
+  --md-on-primary-container: #7a1e12;
+  --md-secondary: #57534a;
+  --md-on-secondary: #ffffff;
+  --md-secondary-container: #efe9df;
+  --md-on-secondary-container: #3f3a30;
+  --md-tertiary: #1f5c4d;
+  --md-on-tertiary: #ffffff;
+  --md-tertiary-container: #ddebe4;
+  --md-on-tertiary-container: #163f35;
+  --md-surface: #fffdf8;
+  --md-surface-1: #faf9f6;
+  --md-surface-2: #f1eee7;
+  --md-surface-3: #e4dfd4;
+  --md-on-surface: #171717;
+  --md-on-surface-2: #57534a;
+  --md-on-surface-3: #8e887c;
+  --md-outline: #dad4c9;
+  --md-error: #b3261e;
+  --md-on-error: #ffffff;
+  --md-error-container: #f9dedc;
+  --md-on-error-container: #7a1c15;
+  --md-success: #2e6b3f;
+  --md-on-success: #ffffff;
+  --md-success-container: #dcefe0;
+  --md-on-success-container: #1b4427;
+  --md-warning: #9a5b00;
+  --md-on-warning: #ffffff;
+  --md-warning-container: #f7e7c6;
+  --md-on-warning-container: #6b3f00;
+  --md-accent: #b4531d;
+  --md-on-accent: #ffffff;
+  --md-accent-container: #f4e2d4;
+  --md-on-accent-container: #6e2e0c;
+  --erke-cat-de: #c53723;
+  --erke-cat-zhi: #57534a;
+  --erke-cat-ti: #2e6b3f;
+  --erke-cat-mei: #8a5a2b;
+  --erke-cat-lao: #9a5b00;
+  --erke-cat-he: #6b6559;
+  --shadow-1: 0 1px 2px rgba(23,23,23,.05);
+  --shadow-2: 0 2px 6px rgba(23,23,23,.07);
+  --shadow-3: 0 8px 24px rgba(23,23,23,.10);
+
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-full: 999px;
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  --tabbar-h: 62px;
+  --page-max-w: 640px;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+}
+
+html[data-theme="dark"] {
+  --md-primary: #ff8a73;
+  --md-on-primary: #3b0d06;
+  --md-primary-container: #5a1f14;
+  --md-on-primary-container: #ffdad2;
+  --md-secondary: #c9c2b4;
+  --md-on-secondary: #2e2b24;
+  --md-secondary-container: #322f28;
+  --md-on-secondary-container: #e8e1d4;
+  --md-tertiary: #8fc9b4;
+  --md-on-tertiary: #0d2b23;
+  --md-tertiary-container: #1c3e35;
+  --md-on-tertiary-container: #c5e8db;
+  --md-surface: #1a1917;
+  --md-surface-1: #121110;
+  --md-surface-2: #23211e;
+  --md-surface-3: #2d2a26;
+  --md-on-surface: #f4efe6;
+  --md-on-surface-2: #b8b0a2;
+  --md-on-surface-3: #857e71;
+  --md-outline: #38342e;
+  --md-error: #ffb4ab;
+  --md-on-error: #690005;
+  --md-error-container: #5c1a15;
+  --md-on-error-container: #ffdad6;
+  --md-success: #8fd5a6;
+  --md-on-success: #0b3a1c;
+  --md-success-container: #173b26;
+  --md-on-success-container: #c4f0d0;
+  --md-warning: #f2c879;
+  --md-on-warning: #3f2a00;
+  --md-warning-container: #453313;
+  --md-on-warning-container: #fbe2b5;
+  --md-accent: #ffb08a;
+  --md-on-accent: #4a1d08;
+  --md-accent-container: #4d2613;
+  --md-on-accent-container: #ffd8c2;
+  --erke-cat-de: #ff8a73;
+  --erke-cat-zhi: #c9c2b4;
+  --erke-cat-ti: #8fd5a6;
+  --erke-cat-mei: #e2b07a;
+  --erke-cat-lao: #f2c879;
+  --erke-cat-he: #a09888;
+  --shadow-1: 0 1px 2px rgba(0,0,0,.35);
+  --shadow-2: 0 4px 14px rgba(0,0,0,.4);
+  --shadow-3: 0 10px 30px rgba(0,0,0,.55);
+}

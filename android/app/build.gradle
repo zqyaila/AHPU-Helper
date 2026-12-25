@@ -1,0 +1,105 @@
+apply plugin: 'com.android.application'
+
+// 发布签名密钥不放在仓库里，路径与口令登记在本机的 android/local.properties（该文件不入库）。
+// 换一台电脑 clone 下来既没有密钥、也拿不到口令，release 包直接构建不出来——
+// 这样即使仓库被转走，别人也造不出能覆盖安装、能当更新发出去的包。
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.exists()) {
+    localPropsFile.withInputStream { localProps.load(it) }
+}
+def erkeStoreFile = localProps.getProperty('erke.storeFile')
+def hasReleaseKey = erkeStoreFile != null && file(erkeStoreFile).exists()
+
+android {
+    namespace "cn.ahpu.erke"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "cn.ahpu.erke.release"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 133
+        versionName "4.1.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        release {
+            if (hasReleaseKey) {
+                storeFile file(erkeStoreFile)
+                storePassword localProps.getProperty('erke.storePassword')
+                keyAlias localProps.getProperty('erke.keyAlias')
+                keyPassword localProps.getProperty('erke.keyPassword')
+            }
+        }
+    }
+    buildFeatures {
+        // 需要 BuildConfig.DEBUG 来区分 dev/正式包（多用户只在 dev 保留）
+        buildConfig true
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (hasReleaseKey) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+// 没有密钥就明确拦住 release 构建，而不是悄悄产出装不上的 unsigned 包。
+// 放在 taskGraph.whenReady 里判断，assembleDebug / npm run dev 不受影响。
+gradle.taskGraph.whenReady { graph ->
+    if (hasReleaseKey) return
+    def wantsRelease = graph.allTasks.any { t ->
+        def n = t.name.toLowerCase()
+        n.startsWith('assemble') && n.contains('release') || n.startsWith('bundle') && n.contains('release')
+    }
+    if (wantsRelease) {
+        throw new GradleException(
+            "缺少发布签名密钥，无法构建 release 包。\n" +
+            "  1) 确认密钥在仓库外：D:\\AndroidDev\\erke-private\\keys\\erke-release.jks\n" +
+            "  2) 在 android/local.properties 里登记 erke.storeFile / erke.storePassword /\n" +
+            "     erke.keyAlias / erke.keyPassword 四项\n" +
+            "  该文件含口令，已被 .gitignore 排除，永远不要提交。"
+        )
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    // 扫码签到：ZXing 封装，Maven Central 可拉，不依赖 Google Play 服务
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'com.google.zxing:core:3.5.3'
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">二课助手 Release</string>
+    <string name="title_activity_main">二课助手 Release</string>
+    <string name="package_name">cn.ahpu.erke.release</string>
+    <string name="custom_url_scheme">cn.ahpu.erke.release</string>
+</resources>

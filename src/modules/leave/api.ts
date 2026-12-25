@@ -1,0 +1,658 @@
+/**
+ * 请假（辅导员猫）。
+ *
+ * 鉴权：请假系统自己不接 CAS，而是挂在门户 IAP 后面（文档 4.1）：
+ *   首页 → /iap/login?service=… → ids CAS（带 CASTGC）→ /iap/loginSuccess?ticket=…
+ *   → 下发 MOD_AUTH_CAS，之后所有 /wec-counselor-leave-apps/** 带它就行。
+ *
+ * ⚠️ UA 必须是普通浏览器：带 cpdaily 的 UA 会被导去今日校园自己的 OAuth，拿不到 CAS 页面。
+ */
+import { CookieJar, request, CPDAILY_UA } from '@/api/campus/http'
+import { saveCampus } from '@/store/campus'
+
+const BASE = 'https://ahpu.campusphere.net'
+const APP = BASE + '/wec-counselor-leave-apps'
+const HOME = APP + '/leave/home/index.html'
+
+export interface LeaveCred {
+  /** MOD_AUTH_CAS 的值 */
+  cookie: string
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * 用 CASTGC 走 IAP 单点，拿 MOD_AUTH_CAS。
+ *
+ * 这条链穿过 4 个域（campusphere → iap → ids → iap/loginSuccess），
+ * 中间任何一跳 5xx 都会断；断了要整条重来（CAS 的 ticket 也是一次性的）。
+ */
+export async function leaveLogin(castgc: string): Promise<LeaveCred> {
+  let lastErr: any
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await leaveLoginOnce(castgc)
+    } catch (e: any) {
+      lastErr = e
+      const msg = String(e?.message || e)
+      const retryable = /5\d\d|网络|超时|timeout|ECONN/.test(msg)
+      if (!retryable || attempt === 3) throw e
+      await sleep(attempt === 1 ? 600 : 1800)
+    }
+  }
+  throw lastErr
+}
+
+async function leaveLoginOnce(castgc: string): Promise<LeaveCred> {
+  const jar = new CookieJar()
+  jar.seed('https://ids.ahpu.edu.cn', { CASTGC: castgc })
+
+  let url = HOME
+  let last = ''
+  for (let hop = 0; hop < 12; hop++) {
+    const r = await request({ url, jar, follow: false })
+    last = url
+    if (r.status >= 500) throw new Error(`请假服务 HTTP ${r.status}（${new URL(url).host}）`)
+
+    // 关键一跳：命中 loginSuccess 并下发 MOD_AUTH_CAS 就可以停了
+    if (jar.get(BASE + '/', 'MOD_AUTH_CAS')) break
+
+    const loc = r.headers.location || ''
+    if (!loc) break
+    url = new URL(loc, url).toString()
+  }
+
+  const cookie = jar.get(BASE + '/', 'MOD_AUTH_CAS')
+  if (!cookie) {
+    // 停在认证中心的登录页 = CASTGC 已经过期，带不上这个说法上层就没法判断该去续票
+    if (/ids\.ahpu\.edu\.cn/.test(last)) {
+      throw new Error('CASTGC 已失效，需要重新登录统一认证')
+    }
+    throw new Error(`请假单点登录失败：最后一跳 ${last} 没有下发 MOD_AUTH_CAS`)
+  }
+  return { cookie }
+}
+
+function headers(cred: LeaveCred): Record<string, string> {
+  return {
+    'Content-Type': 'application/json;charset=UTF-8',
+    // 业务接口按 12-23 抓包（#5/#7/#9/#10）使用今日校园 UA；只有 IAP 登录那几步需要普通浏览器 UA
+    'User-Agent': CPDAILY_UA,
+    Origin: BASE,
+    Referer: HOME,
+    'X-Requested-With': 'XMLHttpRequest',
+    Cookie: `MOD_AUTH_CAS=${cred.cookie}`
+  }
+}
+
+/**
+ * 服务端几乎每个请假响应都会 Set-Cookie 续期 MOD_AUTH_CAS（抓包 #5/#7/#9），
+ * 以前丢掉了续期值，3 天后旧值过期就会突然「会话失效」。这里把新值写回凭据。
+ */
+function absorbCookie(cred: LeaveCred, res: { headers: Record<string, string> }) {
+  const raw = res.headers['set-cookie'] || ''
+  const m = /MOD_AUTH_CAS=([^;,\s]+)/.exec(raw)
+  const v = m ? m[1].trim() : ''
+  if (v && v !== cred.cookie) {
+    cred.cookie = v
+    try {
+      saveCampus({ leaveCookie: v })
+    } catch {
+      /* 存不下时本次内存里的 cred 仍已更新 */
+    }
+  }
+}
+
+/**
+ * 调一个请假接口。
+ *
+ * 注意 4.2 的坑：会话失效时返回 code 仍然是 "0"，必须额外看 datas.WEC-HASLOGIN。
+ */
+/**
+ * 原始调用：code 不为 "0" 时**不抛错**，把 code/message/datas 原样返回。
+ *
+ * 为什么需要：checkApplyCondition 传错参数会返回 2210990000 + datas:null，
+ * 如果按"抛错"处理就被读成"不可请假"；而它其实是参数错误。
+ * 这两种要分开说，不能混成一句"服务端返回不允许"。
+ */
+export async function leaveCallRaw(cred: LeaveCred, path: string, body: any = {}) {
+  const res = await request({
+    url: `${APP}/leave${path}`,
+    method: 'POST',
+    headers: headers(cred),
+    body: JSON.stringify(body ?? {})
+  })
+  absorbCookie(cred, res)
+  if (res.status === 401 || res.status === 403) throw new Error('请假会话已失效，请重新登录')
+  let o: any
+  try {
+    o = JSON.parse(res.data)
+  } catch {
+    throw new Error(`请假接口返回异常（HTTP ${res.status}）`)
+  }
+  if (o?.datas && o.datas['WEC-HASLOGIN'] === false) throw new Error('请假会话已失效，请重新登录')
+  return { code: String(o?.code ?? ''), message: String(o?.message || ''), datas: o?.datas ?? null }
+}
+
+export async function leaveCall<T = any>(cred: LeaveCred, path: string, body: any = {}): Promise<T> {
+  const res = await request({
+    url: `${APP}/leave${path}`,
+    method: 'POST',
+    headers: headers(cred),
+    body: JSON.stringify(body ?? {})
+  })
+  absorbCookie(cred, res)
+  if (res.status === 401 || res.status === 403) throw new Error('请假会话已失效，请重新登录')
+  let o: any
+  try {
+    o = JSON.parse(res.data)
+  } catch {
+    throw new Error(`请假接口返回异常（HTTP ${res.status}）`)
+  }
+  if (o?.datas && o.datas['WEC-HASLOGIN'] === false) throw new Error('请假会话已失效，请重新登录')
+  if (String(o?.code) !== '0') throw new Error(o?.message || `请假接口返回 ${o?.code}`)
+  return o.datas as T
+}
+
+/* ---------------- 业务封装（对应文档 4.3） ---------------- */
+
+/**
+ * 把服务端的开关字段读成三态。
+ *
+ * 同一个字段实测有数字、字符串、布尔三种写法（1 / "1" / true），只认其中一种
+ * 就会把「可以」读成「不可以」。null 表示服务端没给明确答案。
+ */
+function flag(v: any): boolean | null {
+  if (v === true || v === 1 || v === '1' || v === 'true') return true
+  if (v === false || v === 0 || v === '0' || v === 'false') return false
+  return null
+}
+
+/**
+ * 请假模块对这个人是否开放。
+ *
+ * 只有服务端**明确**说关闭才算未启用；读不出来（字段换了写法 / 结构不同）
+ * 一律按开放处理——真正的拦截在提交时的 checkOnceLeave，那边会给出准确原因。
+ */
+export async function isEnabled(cred: LeaveCred): Promise<boolean> {
+  const d = await leaveCall(cred, '/stu/isUse', {})
+  const v = flag(d && typeof d === 'object' ? (d as any).isUse : d)
+  return v === null ? true : v
+}
+
+export interface LeaveBasic {
+  name: string
+  no: string
+  depart: string
+  school: string
+  sex: string
+}
+
+export async function basicInfo(cred: LeaveCred): Promise<LeaveBasic> {
+  const d = await leaveCall<any>(cred, '/stu/getStuBasicInfo', {})
+  return {
+    name: String(d?.userName || ''),
+    no: String(d?.userId || ''),
+    depart: String(d?.departName || ''),
+    school: String(d?.schoolName || ''),
+    sex: String(d?.sex || '')
+  }
+}
+
+export interface ApplyCondition {
+  /** 调用失败时的原始 message（参数错误/服务异常），和"不允许"区分开 */
+  error: string;
+  allow: boolean
+  /** 服务端是否给出了明确结论 */
+  known: boolean
+  limitDays: number
+  reason: string
+  reasonUrl: string
+  disclaimers: string
+  raw: any
+}
+
+/**
+ * 是否能请假。
+ *
+ * 「请假未结束不能再请」就是这里 allowLeave=0 —— 服务端还会给一句
+ * notAllowTitle（如"为何不能请假？"）和 notAllowUrl 说明，直接展示给用户，
+ * 比自己编一句"还有未结束的请假"准确。
+ *
+ * 同样只有**明确**的 0 / false 才算不能请。字段缺失或换写法时不能反过来当成「不可请假」：
+ * 入口被误拦，明明能请假的人连表单都进不去，比多试一次糟得多。
+ */
+/**
+ * 这个类型现在能不能请假。
+ *
+ * 三条实测结论（2026-12-13 真机验证）：
+ *   - `type` 必须是 1（1=请假，2=续假）；传 0/空/3 会返回 2210990000「请求对象不能为空」且 datas 为 null
+ *   - `notAllowTitle`（"为何不能请假？"）**每次都有**，它是页面顶部帮助链接，不是拒绝原因
+ *   - `allowLeave=1` 只说明类型开放，最终能不能提还要看 checkOnceLeave
+ */
+export async function applyCondition(cred: LeaveCred, type = 1): Promise<ApplyCondition> {
+  const r = await leaveCallRaw(cred, '/checkApplyCondition', { type: 1 })
+  const d = (r.datas || {}) as any
+
+  if (r.code !== '0') {
+    // 参数/服务异常：这不是"不允许"，界面上要分开说
+    return {
+      allow: true,
+      known: false,
+      error: r.message || `checkApplyCondition 返回 ${r.code}`,
+      limitDays: 0,
+      reason: '',
+      reasonUrl: '',
+      disclaimers: '',
+      raw: null
+    }
+  }
+
+  return {
+    allow: Number(d?.allowLeave) === 1,
+    known: true,
+    error: '',
+    limitDays: Number(d?.limitDays) || 0,
+    // 不再拿 notAllowTitle 当原因：它恒存在，是帮助链接
+    reason: '',
+    reasonUrl: String(d?.notAllowUrl || ''),
+    disclaimers: String(d?.disclaimers || ''),
+    raw: d
+  }
+}
+
+export interface LeaveType {
+  id: string
+  code: number
+  name: string
+  reasonLimit: number
+  attachLimit: number
+}
+
+export async function leaveTypes(cred: LeaveCred): Promise<LeaveType[]> {
+  const d = await leaveCall<any>(cred, '/queryLeaveTypes', {})
+  const list = d?.leaveType || []
+  return list.map((t: any) => ({
+    id: String(t.id),
+    code: Number(t.code),
+    name: String(t.name || ''),
+    reasonLimit: Number(t.reasonWordLimit) || 0,
+    attachLimit: Number(t.attachmentNumberLimit) || 0
+  }))
+}
+
+/** 该类型是否允许销假 / 续假 / 附件 */
+export async function typeCfg(cred: LeaveCred, code: number) {
+  const d = await leaveCall<any>(cred, '/stu/queryLeaveTypeCfg', { code })
+  return {
+    /** 必须离校（1 时提交要带 outStatus=true + 目的地） */
+    mustOut: Number(d?.mustOut) || 0,
+    /** 事由字数上限，0 表示不限 */
+    reasonLimit: Number(d?.reasonWordLimit) || 0,
+    /** 附件数量上限 */
+    attachLimit: Number(d?.attachmentNumberLimit) || 0,
+    /** 销假是否需要审批（提交体的 needApproval） */
+    reportApply: Number(d?.reportApply) || 0,
+    allowCancel: Number(d?.allowCancelLeave ?? d?.canCancel ?? 0) === 1,
+    allowContinue: Number(d?.allowContinueLeave ?? d?.canContinue ?? 0) === 1,
+    raw: d
+  }
+}
+
+export interface LeaveItem {
+  id: string
+  typeName: string
+  start: string
+  end: string
+  reason: string
+  status: number
+  actStatus: number
+  statusText: string
+  /** 提前结束过（isEarlyEnd=1） */
+  earlyEnd?: boolean
+  /** 列表里没有；详情才有 */
+  duration?: string
+  createTime?: string
+  raw: any
+}
+
+/** 文档 4.4 的状态映射：status==1 优先显示"审批中"，否则看 actStatus */
+/**
+ * 状态文案。
+ *
+ * 以抓包里的前端枚举为准（05-前端关键片段/请假-状态枚举与文案）：
+ *   status（列表/详情用的审批码）
+ *     1 待审批 / 2 审批通过 / 3 已驳回 / 4 已完成 / 5 即将休假
+ *     6 正在休假中 / 7 销假逾期 / 9 审批通过(自动) / 10 逾期自动驳回
+ *   actStatus（进行阶段，详情里叫 dstStatus）
+ *     -1 未开始 / 4 已驳回 / 5 即将休假 / 6 正在休假中 / 7 销假逾期 / 8 已完成 / 100 已过期
+ *
+ * 之前把 2 当成"已撤销"，于是所有历史假条点进去都是已撤销——这里是唯一的真相源。
+ */
+const STATUS_TEXT: Record<number, string> = {
+  0: '待提交',
+  1: '待审批',
+  2: '审批通过',
+  3: '已驳回',
+  4: '已完成',
+  5: '即将休假',
+  6: '正在休假中',
+  7: '销假逾期',
+  9: '审批通过',
+  10: '逾期未审批'
+}
+
+const ACT_TEXT: Record<number, string> = {
+  '-1': '未开始',
+  4: '已驳回',
+  5: '即将休假',
+  6: '正在休假中',
+  7: '销假逾期',
+  8: '已完成',
+  10: '已驳回',
+  100: '已过期'
+}
+
+export function statusText(item: any): string {
+  const st = Number(item?.status)
+  if (!Number.isNaN(st) && STATUS_TEXT[st]) return STATUS_TEXT[st]
+
+  // 详情里进行阶段叫 dstStatus，列表里叫 actStatus
+  const act = Number(item?.actStatus ?? item?.dstStatus)
+  if (!Number.isNaN(act) && ACT_TEXT[act]) return ACT_TEXT[act]
+
+  return '已通过'
+}
+
+/** "12-09 19:00" 或 "2026-12-09 19:00" → 时间戳；解析不了返回 0 */
+export function leaveTime(s?: string): number {
+  const str = String(s || '').trim()
+  let m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(str)
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime()
+  m = /^(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(str)
+  if (m) {
+    const now = new Date()
+    let d = new Date(now.getFullYear(), +m[1] - 1, +m[2], +m[3], +m[4])
+    // 跨年：比现在晚半年以上，说明是去年的
+    if (d.getTime() - now.getTime() > 183 * 864e5) d = new Date(now.getFullYear() - 1, +m[1] - 1, +m[2], +m[3], +m[4])
+    return d.getTime()
+  }
+  return 0
+}
+
+/**
+ * 这条假是不是"还没结束"——没结束就不能再请。
+ *
+ * 不能只看 status：审批通过(2) 会一直留在记录上，连去年请完的假也是 2。
+ * 所以先排掉终态（驳回/已完成/已过期），再看结束时间是否还没过；
+ * 即将休假(5)/正在休假中(6)/销假逾期(7) 无论时间如何都算没结束。
+ */
+export function isActiveLeave(item: any, now = Date.now()): boolean {
+  const st = Number(item?.status)
+  if ([3, 4, 10].includes(st)) return false
+
+  const act = Number(item?.actStatus ?? item?.dstStatus)
+  if ([4, 8, 10, 100].includes(act)) return false
+  if ([5, 6, 7].includes(act)) return true
+
+  const end = leaveTime(item?.endTime || item?.endDate)
+  if (end) return end >= now - 3600_000
+
+  return [1, 5, 6, 7].includes(st)
+}
+
+/** 这条假还能不能撤销：已完成的当然不能，驳回/过期/已撤销也不行 */
+export function canWithdraw(item: any): boolean {
+  const st = Number(item?.status)
+  if ([3, 4, 10].includes(st)) return false
+  const act = Number(item?.actStatus ?? item?.dstStatus)
+  if ([4, 8, 10, 100].includes(act)) return false
+  return true
+}
+
+export async function listLeaves(cred: LeaveCred, page = 1, size = 20): Promise<{ allowApply: boolean; rows: LeaveItem[] }> {
+  const d = await leaveCall<any>(cred, '/stu/listOther', {
+    pageNumber: page,
+    pageSize: size,
+    needApproval: 1
+  })
+  const rows = d?.rows || d?.list || d?.records || []
+  // 真实返回：rows 而不是 list；allowApply=1 才是"现在能不能请假"
+  // （checkApplyCondition 的 allowLeave 在这时仍然是 0，不能拿它当闸门）
+  return {
+    allowApply: Number(d?.allowApply) === 1,
+    rows: rows.map((x: any) => ({
+      id: String(x.id ?? x.wid ?? ''),
+      typeName: String(x.leaveTypeName || x.leaveType || '请假'),
+      start: String(x.startTime || ''),
+      end: String(x.endTime || ''),
+      duration: String(x.leaveTime || ''),
+      reason: String(x.leaveReason || ''),
+      createTime: String(x.createTime || ''),
+      status: Number(x.status),
+      actStatus: Number(x.actStatus),
+      /** 提前结束过 */
+      earlyEnd: String(x.isEarlyEnd) === '1',
+      statusText: statusText(x),
+      raw: x
+    }))
+  }
+}
+
+/**
+ * 提前结束请假（还在休假中时用）。
+ * 抓包实测：{"leaveIds":"<id>","needApproval":1,"terminationReason":"二课结束"}
+ */
+export async function terminateLeave(cred: LeaveCred, ids: string[], reason: string) {
+  return leaveCall<any>(cred, '/terminate', {
+    leaveIds: ids.join(','),
+    needApproval: 1,
+    terminationReason: reason || '提前结束'
+  })
+}
+
+export interface LeaveDetail {
+  id: string
+  typeName: string
+  userName: string
+  dorm: string
+  start: string
+  end: string
+  duration: string
+  reason: string
+  approver: string
+  statusText: string
+  /** 服务端标了"已逾期"：审批没在假期结束前完成 */
+  overdue: boolean
+  /** 销假状态：null 未销假 */
+  reportStatus: number | null
+  withdrawable: boolean
+  attaches: { url: string; type: number }[]
+  logs: { time: string; text: string; status: number }[]
+  raw: any
+}
+
+/** 详情：真实结构在 datas.detail（含审批流水 logInfos 与附件 applyAttach） */
+export async function detailLeave(cred: LeaveCred, id: string, device: string): Promise<LeaveDetail> {
+  const d = await leaveCall<any>(cred, '/stu/detailOther', {
+    id,
+    needApproval: 1,
+    deviceId: device,
+    appVersion: '9.9.28',
+    uaIsCpadaily: true
+  })
+  const x = d?.detail || {}
+  const logs = (x.logInfos || []).map((l: any) => ({
+    time: String(l.createTime || ''),
+    text: [l.nodeName, l.approverName, l.approveOption].filter(Boolean).join(' · ') || '提交',
+    status: Number(l.status) || 0
+  }))
+  return {
+    id: String(x.id || id),
+    typeName: String(x.leaveName || x.leaveType || '请假'),
+    userName: String(x.userName || ''),
+    dorm: String(x.dormitoryInfo || ''),
+    start: String(x.startDate || x.startTime || ''),
+    end: String(x.endDate || x.endTime || ''),
+    duration: String(x.totalDays || (x.leaveHour ? `${x.leaveHour} 小时` : '')),
+    reason: String(x.leaveReason || ''),
+    approver: String(x.approverName || ''),
+    statusText: statusText({ status: Number(x.status), actStatus: Number(x.dstStatus) }),
+    overdue: x.isOverdue === true,
+    reportStatus: x.reportStatus == null ? null : Number(x.reportStatus),
+    // 服务端 allowWithdraw 只管"流程上允许"，已完成的假它也给 1，所以要再按状态排除
+    withdrawable: Number(d?.condition?.allowWithdraw) === 1 && canWithdraw({ status: Number(x.status), dstStatus: Number(x.dstStatus) }),
+    attaches: (x.applyAttach || []).map((a: any) => ({ url: String(a.url || ''), type: Number(a.type) || 1 })),
+    logs,
+    raw: d
+  }
+}
+
+/** 审批人预览：返回的 approveFlow / approvers 就是提交时原样回传的那两份 */
+export async function approveFlow(cred: LeaveCred, leaveType: number, startTime: string, endTime: string, leaveId = '') {
+  const d = await leaveCall<any>(cred, '/stu/obtainApproveFlow', { leaveType, startTime, endTime, leaveId })
+  const approvers = (d?.approvers || []).map((a: any) => ({
+    userWid: String(a.userWid || ''),
+    userId: String(a.userId || ''),
+    userName: String(a.userName || '')
+  }))
+  if (!approvers.length) throw new Error('没有取到审批人，检查时间段或类型')
+  return {
+    approveFlow: d?.approveFlow || [],
+    approvers,
+    first: approvers[0]
+  }
+}
+
+/** 提交前的"还能不能请"检查：被拦截时给中文原因（code 2210070011） */
+export async function checkOnceLeave(_cred: LeaveCred, _leaveType?: number, _startTime?: string, _endTime?: string) {
+  // 抓包里这个请求体就是 {}：服务端按"当前账号状态"判断
+  const r = await leaveCallRaw(_cred, '/stu/checkOnceLeave', {})
+  if (r.code === '0') return { ok: true, msg: '' }
+  return { ok: false, code: r.code, msg: r.message || `当前不能提交请假（${r.code}）` }
+}
+
+export interface ApplyInput {
+  leaveType: number
+  leaveName: string
+  mustOut: number
+  startTime: string
+  endTime: string
+  reason: string
+  outStatus: boolean
+  destination: string
+  address: string
+  deviceId: string
+  urgencyMobile?: string
+  attaches?: { url: string; type: number }[]
+}
+
+/**
+ * 提交请假（按抓包里的 v2 体）。
+ *
+ * 与文档里那份 v1 的差别：多了 type/leaveName/mustOut/isOtherReason，
+ * 并且要把 obtainApproveFlow 返回的 approveFlow 与 approvers **原样**带回来，
+ * 少一个服务端就判参数不对。leaveId 由客户端生成，后续撤销用的就是它。
+ */
+export async function applyLeave(cred: LeaveCred, p: ApplyInput) {
+  const leaveId = newLeaveId()
+  const flow = await approveFlow(cred, p.leaveType, p.startTime, p.endTime, leaveId)
+
+  const guard = await checkOnceLeave(cred, p.leaveType, p.startTime, p.endTime)
+  if (!guard.ok) throw new Error(guard.msg || '当前不能提交请假')
+
+  const body = {
+    type: 1,
+    leaveType: p.leaveType,
+    leaveName: p.leaveName,
+    mustOut: p.mustOut,
+    startTime: p.startTime,
+    endTime: p.endTime,
+    outStatus: p.outStatus,
+    urgencyMobile: p.urgencyMobile || '',
+    leaveReason: p.reason,
+    isOtherReason: false,
+    applyAttach: p.attaches || [],
+    approveFlow: flow.approveFlow,
+    approvers: flow.approvers,
+    holidayAutoDefineVos: [],
+    leaveId,
+    ccInfo: { teachers: [], students: [] },
+    disclaimers: null,
+    destination: p.destination || '',
+    chooseAttendance: 0,
+    isAttendance: null,
+    address: p.address || '',
+    detailAddress: '',
+    approverWid: flow.first.userWid,
+    appVersion: '9.9.28',
+    deviceId: p.deviceId,
+    cheatType: null,
+    source: 1,
+    location: {
+      deviceId: p.deviceId,
+      systemName: 'Android',
+      systemVersion: '',
+      model: '',
+      address: '',
+      latitude: 0,
+      longitude: 0
+    },
+    locationType: 0,
+    uaIsCpadaily: 'true',
+    leaveApplyExplain: null
+  }
+  return leaveCall<any>(cred, '/apply', body)
+}
+
+/**
+ * 销假（校外回来报到）。
+ *
+ * 请求体照请假前端的实现：
+ *   { id, needApproval, leaveType, reportLocation(地址文本), approverWid,
+ *     reportApplyExplain, reportAttach, uaIsCpadaily:false, latitude, longitude }
+ *
+ * 关键点：`uaIsCpadaily:false` 是"原生 App 提交"分支，只有这个分支才认
+ * latitude/longitude；地址文本仍然是必须的（为空会被判"销假位置信息为空"）。
+ */
+export async function reportLeave(
+  cred: LeaveCred,
+  p: {
+    id: string
+    needApproval: number
+    leaveType: number
+    reportLocation: string
+    approverWid: string
+    lat: number
+    lng: number
+    explain?: string
+    attaches?: { url: string; type: number }[]
+  }
+) {
+  return leaveCall<any>(cred, '/report', {
+    id: p.id,
+    needApproval: p.needApproval ? 1 : 0,
+    leaveType: String(p.leaveType),
+    reportLocation: p.reportLocation,
+    approverWid: p.approverWid,
+    reportApplyExplain: p.explain || '',
+    reportAttach: p.attaches || [],
+    uaIsCpadaily: false,
+    latitude: String(p.lat),
+    longitude: String(p.lng)
+  })
+}
+
+/** 撤销请假：{id, type, operType:2}，operType=2 就是撤销 */
+export async function withdrawLeave(cred: LeaveCred, id: string, type: number) {
+  return leaveCall<any>(cred, '/withdraw', { id, type, operType: 2 })
+}
+
+function newLeaveId(): string {
+  try {
+    return crypto.randomUUID().replace(/-/g, '')
+  } catch {
+    const hex = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
+    return hex
+  }
+}

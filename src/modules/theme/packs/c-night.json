@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "id": "c-night",
+  "name": "夜航看板",
+  "author": "二课助手",
+  "description": "深石墨底 + 电光黄绿，等宽数字与票券式看板；适合夜间与快速扫读。",
+  "colors": {
+    "light": {
+      "primary": "#456b00",
+      "on-primary": "#ffffff",
+      "primary-container": "#e3f2b6",
+      "on-primary-container": "#243800",
+      "secondary": "#4c5a66",
+      "on-secondary": "#ffffff",
+      "secondary-container": "#dfe7ee",
+      "on-secondary-container": "#26323b",
+      "tertiary": "#0f5f52",
+      "on-tertiary": "#ffffff",
+      "tertiary-container": "#d3efe7",
+      "on-tertiary-container": "#083d34",
+      "surface": "#f4f6ef",
+      "surface-1": "#eaeee4",
+      "surface-2": "#e0e5d8",
+      "surface-3": "#d4dbca",
+      "on-surface": "#14181a",
+      "on-surface-2": "#3d454a",
+      "on-surface-3": "#667076",
+      "outline": "#c8d0c0",
+      "error": "#b3261e",
+      "on-error": "#ffffff",
+      "error-container": "#f9dedc",
+      "on-error-container": "#7a1c15",
+      "success": "#2e6b3f",
+      "on-success": "#ffffff",
+      "success-container": "#dcefe0",
+      "on-success-container": "#1b4427",
+      "warning": "#7d5200",
+      "on-warning": "#ffffff",
+      "warning-container": "#f7e7c6",
+      "on-warning-container": "#5e3a00",
+      "accent": "#a3541a",
+      "on-accent": "#ffffff",
+      "accent-container": "#f6e0d1",
+      "on-accent-container": "#64300c",
+      "extras": {
+        "cat-de": "#456b00",
+        "cat-zhi": "#4c5a66",
+        "cat-ti": "#2e6b3f",
+        "cat-mei": "#6a4b9a",
+        "cat-lao": "#7d5200",
+        "cat-he": "#5f696e",
+        "course": [
+          {
+            "bg": "#e6efd0",
+            "fg": "#263a0c",
+            "bar": "#6f9a2e"
+          },
+          {
+            "bg": "#dfe8ee",
+            "fg": "#1e303c",
+            "bar": "#5d8299"
+          },
+          {
+            "bg": "#d7ece6",
+            "fg": "#0c3c33",
+            "bar": "#4e9d8c"
+          },
+          {
+            "bg": "#f4e4cc",
+            "fg": "#4a2f08",
+            "bar": "#c99247"
+          },
+          {
+            "bg": "#f2dde2",
+            "fg": "#4f1d2b",
+            "bar": "#c27a8c"
+          },
+          {
+            "bg": "#e6e4f2",
+            "fg": "#2a2550",
+            "bar": "#7f78bd"
+          }
+        ]
+      }
+    },
+    "dark": {
+      "primary": "#d9fa48",
+      "on-primary": "#1b2400",
+      "primary-container": "#303c12",
+      "on-primary-container": "#e6ffb8",
+      "secondary": "#a3a9ae",
+      "on-secondary": "#1e2124",
+      "secondary-container": "#2b3035",
+      "on-secondary-container": "#dfe4e8",
+      "tertiary": "#7fd6c2",
+      "on-tertiary": "#00382e",
+      "tertiary-container": "#123f36",
+      "on-tertiary-container": "#c9f3e9",
+      "surface": "#17191b",
+      "surface-1": "#101214",
+      "surface-2": "#24272b",
+      "surface-3": "#2e3237",
+      "on-surface": "#f2f5ec",
+      "on-surface-2": "#b4bbb6",
+      "on-surface-3": "#858c91",
+      "outline": "#3a4046",
+      "error": "#ff8f80",
+      "on-error": "#5c1208",
+      "error-container": "#5c1e17",
+      "on-error-container": "#ffdad4",
+      "success": "#9fe07f",
+      "on-success": "#123d0d",
+      "success-container": "#1d3a1c",
+      "on-success-container": "#d2f5c4",
+      "warning": "#f2c46b",
+      "on-warning": "#3f2c00",
+      "warning-container": "#453313",
+      "on-warning-container": "#ffe4b0",
+      "accent": "#ffb070",
+      "on-accent": "#4a2000",
+      "accent-container": "#4d2911",
+      "on-accent-container": "#ffdcc2",
+      "extras": {
+        "cat-de": "#d9fa48",
+        "cat-zhi": "#a3a9ae",
+        "cat-ti": "#9fe07f",
+        "cat-mei": "#cbb5ff",
+        "cat-lao": "#f2c46b",
+        "cat-he": "#8f969c",
+        "course": [
+          {
+            "bg": "#26330f",
+            "fg": "#e6ffb8",
+            "bar": "#d9fa48"
+          },
+          {
+            "bg": "#1d2b36",
+            "fg": "#d9e8f2",
+            "bar": "#8fb6cc"
+          },
+          {
+            "bg": "#143a32",
+            "fg": "#cdf5e9",
+            "bar": "#7fd6c2"
+          },
+          {
+            "bg": "#3f3017",
+            "fg": "#fbe6c4",
+            "bar": "#d9a45a"
+          },
+          {
+            "bg": "#3d2430",
+            "fg": "#ffe0e8",
+            "bar": "#e08ea3"
+          },
+          {
+            "bg": "#26264a",
+            "fg": "#e6e4ff",
+            "bar": "#a09ae8"
+          }
+        ]
+      }
+    }
+  },
+  "shape": {
+    "radius-xs": "3px",
+    "radius-sm": "6px",
+    "radius-md": "9px",
+    "radius-lg": "12px",
+    "radius-xl": "16px",
+    "radius-full": "999px"
+  },
+  "shadows": {
+    "light": {
+      "1": "0 1px 2px rgba(0,0,0,.06)",
+      "2": "0 2px 8px rgba(0,0,0,.08)",
+      "3": "0 8px 24px rgba(0,0,0,.12)"
+    },
+    "dark": {
+      "1": "0 1px 2px rgba(0,0,0,.5)",
+      "2": "0 3px 10px rgba(0,0,0,.5)",
+      "3": "0 10px 28px rgba(0,0,0,.6)"
+    }
+  },
+  "css": "/* 夜航看板：等宽数字、票券式倒计时卡、深色看板；浅色下为冷灰日间看板 */\nhtml[data-theme-pack=\"c-night\"] .app-root,\nhtml[data-theme-pack=\"c-night\"] .idx,\nhtml[data-theme-pack=\"c-night\"] .home,\nhtml[data-theme-pack=\"c-night\"] .mine,\nhtml[data-theme-pack=\"c-night\"] .page,\nhtml[data-theme-pack=\"c-night\"] .page-plain { background: var(--md-surface-1); }\nhtml[data-theme-pack=\"c-night\"] .idx .a-app { color: var(--md-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; letter-spacing: 1.4px; }\nhtml[data-theme-pack=\"c-night\"] .idx .a-top { border-bottom-color: var(--md-outline); }\nhtml[data-theme-pack=\"c-night\"] .idx .a-big { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: -4px; }\nhtml[data-theme-pack=\"c-night\"] .idx .a-time { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }\nhtml[data-theme-pack=\"c-night\"] .idx .a-switch.on { color: var(--md-primary); border-bottom-color: var(--md-primary); }\nhtml[data-theme-pack=\"c-night\"] .idx .a-axis { border-left: 1px dashed var(--md-outline); }\nhtml[data-theme-pack=\"c-night\"] .idx .a-axis i { background: var(--md-surface-1); border-color: var(--md-on-surface-3); }\nhtml[data-theme-pack=\"c-night\"] .idx .a-row.live .a-axis i { background: var(--md-primary); border-color: var(--md-primary); }\nhtml[data-theme-pack=\"c-night\"] .idx .a-count { margin-top: 8px; padding: 14px 16px; border-radius: 12px; background: var(--md-surface-2); }\nhtml[data-theme-pack=\"c-night\"] .idx .a-count-k { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 1px; }\nhtml[data-theme-pack=\"c-night\"] .idx .a-count-d strong { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--md-primary); }\nhtml[data-theme-pack=\"c-night\"] .idx .a-count-r { border-left: 1px dashed var(--md-outline); }\nhtml[data-theme-pack=\"c-night\"] .home h1 { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: -0.5px; }\nhtml[data-theme-pack=\"c-night\"] .home .seg { border-bottom-color: var(--md-outline); }\nhtml[data-theme-pack=\"c-night\"] .home .seg-item.on { color: var(--md-primary); box-shadow: inset 0 -2px 0 var(--md-primary); }\nhtml[data-theme-pack=\"c-night\"] .home .card-item .thumb { border-radius: 6px; filter: saturate(.85) contrast(1.06); }\nhtml[data-theme-pack=\"c-night\"] .home .card-item .quota b { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }\nhtml[data-theme-pack=\"c-night\"] .tabbar { background: var(--md-surface-1); }\nhtml[data-theme-pack=\"c-night\"] .tab.on { color: var(--md-primary); }\n\n/* ===== 夜航看板 · 全界面细节：深色面板、描边、等宽数字 ===== */\nhtml[data-theme-pack=\"c-night\"] .login { background: var(--md-surface-1) !important; }\nhtml[data-theme-pack=\"c-night\"] .login .logo { border-radius: 10px !important; background: var(--md-surface-2) !important; border: 1px solid var(--md-primary) !important; color: var(--md-primary) !important; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; box-shadow: none !important; }\nhtml[data-theme-pack=\"c-night\"] .login h1 { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; }\nhtml[data-theme-pack=\"c-night\"] .login .hero { border-bottom: 1px dashed var(--md-outline) !important; }\nhtml[data-theme-pack=\"c-night\"] .login .panel { border: 1px solid var(--md-outline) !important; border-radius: 10px !important; background: var(--md-surface-2) !important; padding: 14px !important; }\nhtml[data-theme-pack=\"c-night\"] .login .primary-btn { border-radius: 6px !important; }\nhtml[data-theme-pack=\"c-night\"] .mine .profile,\nhtml[data-theme-pack=\"c-night\"] .mine .board,\nhtml[data-theme-pack=\"c-night\"] .mine .menu { background: var(--md-surface-2) !important; border: 1px solid var(--md-outline) !important; border-radius: 10px !important; padding: 12px 14px !important; margin-bottom: 12px !important; box-shadow: none !important; }\nhtml[data-theme-pack=\"c-night\"] .mine .ava { border-radius: 8px !important; background: var(--md-surface-3) !important; border: 1px solid var(--md-primary) !important; color: var(--md-primary) !important; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; }\nhtml[data-theme-pack=\"c-night\"] .mine .st-v { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; color: var(--md-primary) !important; }\nhtml[data-theme-pack=\"c-night\"] .mine .mi-ic { border-radius: 4px !important; border-color: var(--md-outline) !important; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; }\nhtml[data-theme-pack=\"c-night\"] .settings .card.sec { background: var(--md-surface-2) !important; border: 1px solid var(--md-outline) !important; border-radius: 10px !important; padding: 12px 14px !important; margin-bottom: 10px !important; box-shadow: none !important; }\nhtml[data-theme-pack=\"c-night\"] .settings .set-groups { display: flex !important; flex-direction: column !important; gap: 8px !important; margin: 8px 0 14px !important; }\nhtml[data-theme-pack=\"c-night\"] .settings .set-group { border: 1px solid var(--md-outline) !important; border-radius: 8px !important; background: var(--md-surface-2) !important; padding: 13px 14px !important; box-shadow: none !important; }\nhtml[data-theme-pack=\"c-night\"] .settings .set-group .sg-main b { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; }\nhtml[data-theme-pack=\"c-night\"] .settings .set-group .sg-arrow { color: var(--md-primary) !important; }\nhtml[data-theme-pack=\"c-night\"] .settings .pack { border-radius: 8px !important; background: var(--md-surface-3) !important; border-color: var(--md-outline) !important; }\nhtml[data-theme-pack=\"c-night\"] .settings .pack.on { border-color: var(--md-primary) !important; background: var(--md-primary-container) !important; }\nhtml[data-theme-pack=\"c-night\"] .lv .hero { background: var(--md-surface-2) !important; border: 1px solid var(--md-outline) !important; border-radius: 10px !important; padding: 14px !important; box-shadow: none !important; }\nhtml[data-theme-pack=\"c-night\"] .lv .cta, html[data-theme-pack=\"c-night\"] .ap .cta { border-radius: 6px !important; }\nhtml[data-theme-pack=\"c-night\"] .ap .card-sec { background: var(--md-surface-2) !important; border: 1px solid var(--md-outline) !important; border-radius: 10px !important; padding: 12px 14px !important; margin-bottom: 10px !important; box-shadow: none !important; }\nhtml[data-theme-pack=\"c-night\"] .detail .hero.compact { border-radius: 8px !important; }\nhtml[data-theme-pack=\"c-night\"] .ex-page .x-row { background: var(--md-surface-2) !important; border: 1px solid var(--md-outline) !important; border-radius: 8px !important; padding: 11px 12px !important; margin-top: 10px !important; box-shadow: none !important; }\nhtml[data-theme-pack=\"c-night\"] .ex-page .cd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; color: var(--md-primary) !important; }\nhtml[data-theme-pack=\"c-night\"] .ex-page .date { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; }\nhtml[data-theme-pack=\"c-night\"] .tt .board { background: var(--md-surface-2) !important; border: 1px solid var(--md-outline) !important; border-radius: 10px !important; padding: 8px 4px !important; box-shadow: none !important; }\nhtml[data-theme-pack=\"c-night\"] .tw-sheet { border-radius: 12px 12px 0 0 !important; }\nhtml[data-theme-pack=\"c-night\"] .tw-ok { border-radius: 6px !important; }\nhtml[data-theme-pack=\"c-night\"] .tw-card { border-radius: 10px !important; }\n",
+  "preferMode": "dark"
+}

@@ -1,0 +1,103 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRouter } from 'vue-router'
+import { tabItems } from '@/store/tabOrder'
+
+defineProps<{ active: string }>()
+const router = useRouter()
+
+const icons: Record<string, string> = {
+  home: `<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-6h5v6"/></svg>`,
+  search: `<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>`,
+  calendar: `<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 9.5h17M8 3v3.5M16 3v3.5"/></svg>`,
+  mine: `<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.8"/><path d="M4.5 20.5c.8-4 3.8-6 7.5-6s6.7 2 7.5 6"/></svg>`,
+  grid: `<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="4.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="6" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="6" rx="1.6"/></svg>`,
+  leave: `<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h9l4 4V20.5H6z"/><path d="M15 3.5v4h4"/><path d="M9 13h6M9 16.5h4"/></svg>`,
+  edu: `<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5 12 4l9 4.5-9 4.5z"/><path d="M7 11.5v4.2c1.3 1.2 3 1.8 5 1.8s3.7-.6 5-1.8v-4.2"/><path d="M21 8.5V14"/></svg>`,
+  gear: `<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 14.5c.3-.8.3-1.7 0-2.5l1.7-1.3-1.8-3.1-2 .8c-.6-.5-1.3-.9-2-1.1l-.3-2.1h-3.6l-.3 2.1c-.7.2-1.4.6-2 1.1l-2-.8-1.8 3.1L4.6 12c-.3.8-.3 1.7 0 2.5l-1.7 1.3 1.8 3.1 2-.8c.6.5 1.3.9 2 1.1l.3 2.1h3.6l.3-2.1c.7-.2 1.4-.6 2-1.1l2 .8 1.8-3.1z"/></svg>`
+}
+
+/**
+ * 四栏：首页 / 二课 / 教务 / 我的。
+ * 顺序由「设置 → 底栏顺序」决定（tabState），所以这里不写死数组。
+ */
+const items = computed(() => tabItems())
+
+function go(to: string) {
+  router.push(to)
+}
+</script>
+
+<template>
+  <nav class="tabbar">
+    <button
+      v-for="it in items"
+      :key="it.key"
+      class="tab"
+      :class="{ on: active === it.key }"
+      @click="go(it.to)"
+    >
+      <span class="ico" v-html="icons[(it as any).icon || it.key]" />
+      <span class="lbl">{{ it.label }}</span>
+    </button>
+  </nav>
+</template>
+
+<style scoped>
+.tabbar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 0;
+  width: 100%;
+  max-width: var(--page-max-w, 640px);
+  height: calc(var(--tabbar-h) + var(--safe-bottom));
+  padding-bottom: var(--safe-bottom);
+  display: flex;
+  align-items: stretch;
+  background: var(--md-surface-1);
+  border-top: 1px solid var(--md-outline);
+  z-index: 50;
+}
+
+.tab {
+  flex: 1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--md-on-surface-3);
+  transition: color 0.15s ease;
+}
+
+.tab.on {
+  color: var(--md-primary);
+}
+
+.tab.on::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 28%;
+  right: 28%;
+  height: 2px;
+  background: var(--md-primary);
+}
+
+.ico {
+  display: flex;
+  line-height: 0;
+}
+
+.lbl {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
+}
+
+.tab.on .lbl {
+  font-weight: 700;
+}
+</style>

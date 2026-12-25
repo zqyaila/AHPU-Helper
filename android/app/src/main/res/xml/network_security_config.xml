@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 学校业务站点仍是 HTTP，需要放行明文；其余域名保持默认安全策略 -->
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">2ndc.ahpu.edu.cn</domain>
+        <domain includeSubdomains="true">ahpu.edu.cn</domain>
+    </domain-config>
+</network-security-config>
