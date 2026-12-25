@@ -91,8 +91,18 @@ export const currentCookie = computed(() => currentAccount.value?.cookie || '')
 
 /* ---------------- 切换通知 ---------------- */
 
-type SwitchHandler = (uid: string, prev: string) => void
+type SwitchHandler = (uid: string, prev: string, rebound: boolean) => void
 const switchHandlers = new Set<SwitchHandler>()
+let revision = 0
+
+/** 切走后又切回原账号时，旧的异步任务同样失效。 */
+export function accountGuard() {
+  const started = revision
+  const uid = currentUid.value
+  return () => {
+    if (revision !== started || uid !== currentUid.value) throw new Error('账号已切换')
+  }
+}
 
 /**
  * 账号切换后要重载自己的数据（设置、收藏视图等）。
@@ -104,11 +114,12 @@ export function onAccountSwitch(fn: SwitchHandler) {
   return () => switchHandlers.delete(fn)
 }
 
-function notifySwitch(prev: string) {
+function notifySwitch(prev: string, rebound = false) {
+  revision++
   const uid = state.currentId
   for (const fn of switchHandlers) {
     try {
-      fn(uid, prev)
+      fn(uid, prev, rebound)
     } catch {
       /* 单个订阅出错不能影响切换本身 */
     }
@@ -128,20 +139,8 @@ function persist() {
 watch(() => state.accounts, persist, { deep: true })
 watch(() => state.currentId, persist)
 
-/**
- * 新增或更新账号（同一个 uid 视为同一账号）。
- *
- * @param opts.activate 是否把它设为当前账号，默认 true。
- *        登录收尾时应该传 false：还没向服务端核对「进来的到底是不是这个人」，
- *        就先把 currentId 切过去，一旦登成了别人，首页、收藏会立刻切到那个
- *        空账号上（用户看到的就是「收藏突然没了」），账号列表还会多出一个陌生人。
- *        确认身份后再用默认方式写一次即可。
- */
-export function upsertAccount(
-  patch: Partial<Account> & { uid: string; cookie: string },
-  opts: { activate?: boolean } = {}
-) {
-  const activate = opts.activate !== false
+/** 登录收尾时写入并激活账号；身份核对在调用方完成，不能用此函数临时存票。 */
+export function upsertAccount(patch: Partial<Account> & { uid: string; cookie: string }) {
   // 正式版单账号：登录成新账号时，把之前留下的其它账号连数据一起清掉
   if (singleMode()) {
     const others = state.accounts.filter((a) => a.uid !== patch.uid)
@@ -168,9 +167,7 @@ export function upsertAccount(
   } else {
     state.accounts.push({ ...base, ...patch, cookie, lastActive: Date.now() })
   }
-  // 还没有当前账号（全新安装 / 刚退出登录）时，临时写入也该顶上，
-  // 否则账号列表里有会话却进不去首页
-  if (activate || !state.currentId) state.currentId = patch.uid
+  state.currentId = patch.uid
   persist()
   if (prev !== state.currentId) notifySwitch(prev)
 }
@@ -345,7 +342,7 @@ export function rebindUid(oldUid: string, newUid: string, cookie: string): boole
   const prev = state.currentId
   if (state.currentId === from || !state.currentId) state.currentId = to
   persist()
-  if (prev !== state.currentId) notifySwitch(prev)
+  if (prev !== state.currentId) notifySwitch(prev, prev === from)
   return true
 }
 

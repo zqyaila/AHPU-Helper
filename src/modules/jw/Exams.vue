@@ -122,8 +122,12 @@ onMounted(() => load())
             </div>
             <div class="line">
               <span>{{ x.time || '时间待定' }}</span>
-              <span v-if="x.place"> · {{ x.place }}</span>
-              <span v-if="x.seat" class="seat"> {{ x.seat }} 号</span>
+              <template v-if="x.place || x.seat">
+                <span class="sep">·</span>
+                <span v-if="x.place" class="place">{{ x.place }}</span>
+                <template v-if="x.place && x.seat"><span class="sep">·</span></template>
+                <span v-if="x.seat" class="seat">座位 {{ x.seat }} 号</span>
+              </template>
             </div>
             <div v-if="x.remark || x.batch" class="remark">{{ [x.batch, x.remark].filter(Boolean).join(' · ') }}</div>
             <div class="foot">
@@ -146,7 +150,12 @@ onMounted(() => load())
             <div class="name">{{ x.name || '考试' }}</div>
             <div class="line">
               <span>{{ x.date || '' }} {{ x.time || '' }}</span>
-              <span v-if="x.place"> · {{ x.place }}</span>
+              <template v-if="x.place || x.seat">
+                <span class="sep">·</span>
+                <span v-if="x.place" class="place">{{ x.place }}</span>
+                <template v-if="x.place && x.seat"><span class="sep">·</span></template>
+                <span v-if="x.seat" class="seat">座位 {{ x.seat }} 号</span>
+              </template>
             </div>
           </div>
         </div>
@@ -279,15 +288,27 @@ onMounted(() => load())
   vertical-align: 1px;
 }
 .line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 5px;
+  row-gap: 1px;
   font-size: 12.5px;
   color: var(--md-on-surface-2);
   line-height: 1.5;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.line .sep {
+  opacity: 0.55;
+}
+.place {
+  min-width: 0;
+}
 .seat {
   font-weight: 600;
   color: var(--md-on-surface);
+  white-space: nowrap;
 }
 .remark {
   font-size: 11.5px;

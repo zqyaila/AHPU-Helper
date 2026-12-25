@@ -3,7 +3,7 @@
  * 首次进入的主题选择（全局只提示一次）。
  *
  * 进入 App 后若从未选择过主题（erke.theme.picked.v1 不存在），弹出全屏选择面板，
- * 四个内置主题以「色卡预览 + 名称 + 一句描述」呈现；点卡片会实时把整套界面切换成该主题
+ * 内置主题以「色卡预览 + 名称 + 一句描述」呈现；点卡片会实时把整套界面切换成该主题
  * （主题推荐深色的会自动切到深色）。点「使用」记住选择并关闭；点「先用默认」保持默认主题，
  * 之后都能在 设置 → 外观 里切换或导入 GPT 主题。
  */
@@ -77,9 +77,9 @@ function useDefault() {
   <div v-if="open" class="tw-mask" role="dialog" aria-modal="true" aria-label="选择主题">
     <div class="tw-sheet">
       <div class="tw-head">
-        <span class="tw-kicker">欢迎使用二课助手</span>
+        <span class="tw-kicker">欢迎使用徽程小助手</span>
         <h2>先挑一个喜欢的主题</h2>
-        <p>点一下就会实时预览整套界面；以后可在「设置 → 外观」里随时切换，也能导入 GPT 生成的主题。</p>
+        <p>点按预览，之后可在「设置 → 外观」里更换。</p>
       </div>
 
       <div class="tw-grid">
@@ -110,9 +110,9 @@ function useDefault() {
         <button class="tw-ok" :disabled="!chosenPack" @click="confirm">
           {{ chosenPack ? `使用「${chosenPack.name}」` : '选择主题' }}
         </button>
-        <button class="tw-skip" @click="useDefault">先不选，用默认的「瑞士日程」</button>
+        <button class="tw-skip" @click="useDefault">暂不更换</button>
       </div>
-      <p class="tw-note">主题是设备级偏好，不随账号切换；默认主题「瑞士日程」也在列表里。</p>
+      <p class="tw-note">本机所有账号共用此设置。</p>
     </div>
   </div>
 </template>

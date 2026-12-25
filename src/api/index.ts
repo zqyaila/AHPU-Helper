@@ -188,12 +188,8 @@ export async function getKcnr(): Promise<{ LABEL: string; VALUE: string }[]> {
    并从本文件顶部 re-export，旧调用方 import { filterActivities } from '@/api' 不变。 */
 
 /* ---------------- 时间工具 ---------------- */
-export function parseTime(s?: string | null): Date | null {
-  if (!s) return null
-  const norm = String(s).replace(/-/g, '/')
-  const d = new Date(norm)
-  return isNaN(d.getTime()) ? null : d
-}
+import { parseTime } from '@/core/calendar'
+export { parseTime }
 
 export function fmtTime(s?: string | null, withTime = true): string {
   const d = parseTime(s)

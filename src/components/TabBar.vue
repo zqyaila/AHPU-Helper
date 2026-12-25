@@ -29,15 +29,16 @@ function go(to: string) {
 </script>
 
 <template>
-  <nav class="tabbar">
+  <nav class="tabbar" aria-label="主导航">
     <button
       v-for="it in items"
       :key="it.key"
       class="tab"
       :class="{ on: active === it.key }"
+      :aria-current="active === it.key ? 'page' : undefined"
       @click="go(it.to)"
     >
-      <span class="ico" v-html="icons[(it as any).icon || it.key]" />
+      <span class="ico" aria-hidden="true" v-html="icons[it.icon || it.key]" />
       <span class="lbl">{{ it.label }}</span>
     </button>
   </nav>
@@ -55,7 +56,7 @@ function go(to: string) {
   padding-bottom: var(--safe-bottom);
   display: flex;
   align-items: stretch;
-  background: var(--md-surface-1);
+  background: var(--md-surface);
   border-top: 1px solid var(--md-outline);
   z-index: 50;
 }
@@ -76,18 +77,16 @@ function go(to: string) {
   color: var(--md-primary);
 }
 
-.tab.on::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 28%;
-  right: 28%;
-  height: 2px;
-  background: var(--md-primary);
+.tab.on .ico {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
 }
 
 .ico {
   display: flex;
+  padding: 3px 15px;
+  border-radius: var(--radius-full);
+  transition: background .18s;
   line-height: 0;
 }
 

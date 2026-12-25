@@ -45,3 +45,4 @@ release/*.zip
 
 # 签到码共享数据：口令和上传内容都是本机私有，不进仓库
 release/erke-web/data/
+/preview/

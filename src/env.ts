@@ -3,9 +3,8 @@
  * 正式包一律单用户。判断依据来自原生 BuildConfig.DEBUG，不在 JS 里猜。
  */
 import { reactive } from 'vue'
-import { Capacitor, registerPlugin } from '@capacitor/core'
-
-const AppUpdate = registerPlugin<any>('AppUpdate')
+import { Capacitor } from '@capacitor/core'
+import { AppUpdate } from '@/core/native'
 
 export const env = reactive({ debug: false, ready: false, versionName: '' })
 

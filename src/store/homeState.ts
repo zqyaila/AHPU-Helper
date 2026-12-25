@@ -8,8 +8,10 @@
  */
 import { reactive, ref } from 'vue'
 import type { Activity } from '@/api/types'
+import type { ListType } from '@/api'
+import { mergePage } from '@/features/activities/list'
 
-export type TabKey = 0 | 1 | 2 | 3 | 5 | 'fav' | 'soon'
+export type TabKey = 0 | 3 | 'fav' | 'soon'
 
 export const activeType = ref<TabKey>(3)
 
@@ -34,3 +36,41 @@ export const ignoreFilter = ref(false)
 
 /** 离开首页时的滚动位置（px），返回后还原 */
 export const savedScroll = ref(0)
+
+export const errors = reactive<Record<number, string>>({})
+let generation = 0
+
+export function resetFeed(uid: string) {
+  generation++
+  cacheOwner.value = uid
+  for (const key of Object.keys(lists).map(Number)) {
+    lists[key] = []
+    pages[key] = 0
+    states[key] = 'idle'
+    errors[key] = ''
+  }
+  ignoreFilter.value = false
+  savedScroll.value = 0
+  activeType.value = 3
+}
+
+export async function fetchPage(type: ListType, reset: boolean, read: (page: number) => Promise<Activity[]>) {
+  if (states[type] === 'loading' || (!reset && states[type] === 'nomore')) return
+  const token = generation
+  const page = reset ? 0 : pages[type] || 0
+  states[type] = 'loading'
+  errors[type] = ''
+  try {
+    const data = await read(page)
+    if (generation !== token) return
+    lists[type] = mergePage(reset ? [] : lists[type] || [], data)
+    pages[type] = page + 1
+    states[type] = data.length ? 'idle' : 'nomore'
+    return data
+  } catch (e) {
+    if (generation !== token) return
+    states[type] = 'idle'
+    errors[type] = e instanceof Error ? e.message || '加载失败' : '加载失败'
+    throw e
+  }
+}

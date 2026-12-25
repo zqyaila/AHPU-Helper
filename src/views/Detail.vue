@@ -5,6 +5,7 @@ import { goBack } from '@/nav'
 import { showConfirm } from '@/core/ui/dialog'
 import { getDetail, enrol, cancelEnrol, getPersonQdJl, parseTime, fmtTime, relativeFromNow, activityPhase, signContentExpireAt } from '@/api'
 import type { ActivityDetail } from '@/api/types'
+import { seatNumber } from '@/features/activities/list'
 import { settings, humanMinutes } from '@/store/settings'
 import { currentAccount } from '@/store/account'
 import { saveReminder, getReminder } from '@/store/reminder'
@@ -102,15 +103,13 @@ const actCountdown = computed(() => {
 })
 
 const quotaText = computed(() => {
-  const used = ac.value.BMCOUNT
-  const limit = ac.value.RS
-  const hasUsed = typeof used === 'number' && !isNaN(used)
-  const hasLimit = typeof limit === 'number' && !isNaN(limit)
-  if (hasLimit && limit! > 0) {
-    return hasUsed ? `已报 ${used} / ${limit}` : `限 ${limit} 人`
+  const used = seatNumber(ac.value.BMCOUNT)
+  const limit = seatNumber(ac.value.RS)
+  if (limit != null && limit > 0) {
+    return used != null ? `已报 ${used} / ${limit}` : `限 ${limit} 人`
   }
-  if (hasLimit && limit === 0) return hasUsed ? `不限名额 · 已报 ${used} 人` : '不限名额'
-  if (hasUsed) return `已报 ${used} 人`
+  if (limit === 0) return used != null ? `不限名额 · 已报 ${used} 人` : '不限名额'
+  if (used != null) return `已报 ${used} 人`
   return '名额待确认'
 })
 
@@ -635,7 +634,7 @@ onMounted(load)
           <div v-if="showMembers" class="members">
             <div class="mrow" v-for="m in detail.member.slice(0, 100)" :key="m.XH">
               <span class="mname">{{ m.BMR }}</span>
-              <span class="mst" :class="m.SPZTM">{{ m.SPZT }}</span>
+              <span class="mst" :data-status="m.SPZTM">{{ m.SPZT }}</span>
             </div>
             <p v-if="detail.member.length > 100" class="more-tip">仅显示前 100 条</p>
           </div>
@@ -1185,13 +1184,13 @@ onMounted(load)
   border-bottom: 1px dashed var(--md-outline);
 }
 
-.mst.1 {
+.mst[data-status="1"] {
   color: var(--md-success);
 }
-.mst.0 {
+.mst[data-status="0"] {
   color: var(--md-warning);
 }
-.mst.2 {
+.mst[data-status="2"] {
   color: var(--md-error);
 }
 

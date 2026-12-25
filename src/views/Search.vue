@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { goBack } from '@/nav'
+import Glyph from '@/components/Glyph.vue'
+import { mergePage } from '@/features/activities/list'
 import ActivityCard from '@/components/ActivityCard.vue'
 import { searchByName } from '@/api'
 import type { Activity } from '@/api/types'
@@ -20,7 +22,8 @@ const K_HIS = 'erke.search.history.v1'
 
 function loadHistory() {
   try {
-    history.value = JSON.parse(localStorage.getItem(K_HIS) || '[]')
+    const items = JSON.parse(localStorage.getItem(K_HIS) || '[]')
+    if (Array.isArray(items)) history.value = items.filter(x => typeof x === 'string').slice(0, 12)
   } catch {
     history.value = []
   }
@@ -29,65 +32,65 @@ function loadHistory() {
 function pushHistory(k: string) {
   const arr = [k, ...history.value.filter((x) => x !== k)].slice(0, 12)
   history.value = arr
-  localStorage.setItem(K_HIS, JSON.stringify(arr))
+  try { localStorage.setItem(K_HIS, JSON.stringify(arr)) } catch { /* 仅保留本次历史 */ }
 }
 
 function clearHistory() {
   history.value = []
-  localStorage.removeItem(K_HIS)
+  try { localStorage.removeItem(K_HIS) } catch { /* 本地存储不可用 */ }
 }
 
-let timer: any = null
-watch(kw, (v) => {
-  clearTimeout(timer)
-  if (!v.trim()) {
-    list.value = []
-    searched.value = false
-    return
-  }
-  timer = setTimeout(() => doSearch(true), 420)
-})
+let timer: ReturnType<typeof setTimeout>
+let generation = 0
 
-/**
- * 回车提交。
- *
- * 不能直接依赖 v-model：中文输入法下"回车上屏"的那一瞬间，input 事件可能还没同步到 kw，
- * 于是搜到的是**上一次的值**（表现为"要删一个字才能搜"）。
- * 这里直接读 DOM 的当前值，绕开时序问题。
- */
-function onEnter(e: Event) {
-  const el = e.target as HTMLInputElement | null
-  if (el && typeof el.value === 'string') kw.value = el.value
+function invalidate() {
+  clearTimeout(timer)
+  generation++
+  loading.value = false
+}
+
+// 输入发生变化就使旧响应失效，包括下一次防抖请求尚未发出的窗口。
+watch(() => kw.value.trim(), k => {
+  invalidate()
+  page.value = 0
+  nomore.value = false
+  errorMsg.value = ''
+  list.value = []
+  searched.value = false
+  if (k) timer = setTimeout(() => doSearch(true), 380)
+}, { flush: 'sync' })
+onBeforeUnmount(invalidate)
+
+function onEnter(e: KeyboardEvent) {
+  if (e.isComposing) return
+  kw.value = (e.target as HTMLInputElement).value
   doSearch(true)
 }
 
 async function doSearch(reset = false) {
+  clearTimeout(timer)
   const k = kw.value.trim()
-  if (!k) return
-  if (loading.value) return
-  if (!reset && nomore.value) return
+  if (!k || loading.value || (!reset && nomore.value)) return
+  const active = ++generation
+  const index = reset ? 0 : page.value
   loading.value = true
   errorMsg.value = ''
   try {
-    if (reset) {
-      page.value = 0
-      list.value = []
-      nomore.value = false
-    }
-    const data = await searchByName(k, page.value)
-    list.value = reset ? data : [...list.value, ...data]
-    // 接口不返回总数，只有空结果才代表到底
-    nomore.value = data.length === 0
-    page.value += 1
+    const data = await searchByName(k, index)
+    if (generation !== active) return
+    list.value = mergePage(reset ? [] : list.value, data)
+    nomore.value = !data.length
+    page.value = index + 1
     searched.value = true
     if (reset) pushHistory(k)
   } catch (e: any) {
+    if (generation !== active) return
     errorMsg.value = e?.message || '搜索失败'
     if (e?.name === 'SessionExpiredError') {
       router.replace({ path: '/login', query: { auto: '1', redirect: '/search' } }).catch(() => {})
     }
   } finally {
-    loading.value = false
+    if (generation === active) loading.value = false
   }
 }
 
@@ -106,7 +109,7 @@ onMounted(loadHistory)
 <template>
   <div class="page search">
     <header class="hd">
-      <button class="back" @click="goBack()">
+      <button class="back" aria-label="返回" @click="goBack()">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5-7 7 7 7"/></svg>
       </button>
       <div class="searchbox">
@@ -116,14 +119,14 @@ onMounted(loadHistory)
           type="search"
           placeholder="搜索活动名称"
           enterkeyhint="search"
-          @keyup.enter="onEnter"
-          @search="onEnter"
+          aria-label="活动名称"
+          @keydown.enter="onEnter"
         />
-        <button v-if="kw" class="clear" @click="kw = ''">✕</button>
+        <button v-if="kw" class="clear" aria-label="清空输入" @click="kw = ''">✕</button>
       </div>
     </header>
 
-    <div v-if="!searched && !kw" class="hint-area">
+    <div v-if="!searched && !kw.trim()" class="hint-area">
       <div v-if="history.length" class="his-block">
         <div class="his-hd">
           <span>搜索历史</span>
@@ -134,7 +137,7 @@ onMounted(loadHistory)
         </div>
       </div>
       <div v-else class="empty">
-        <span class="emoji">🔍</span>
+        <Glyph name="search" :size="34"/>
         <p>输入活动名称开始搜索</p>
       </div>
     </div>
@@ -149,21 +152,23 @@ onMounted(loadHistory)
       </div>
     </div>
 
-    <div v-else-if="errorMsg" class="empty">
-      <span class="emoji">😕</span>
+    <div v-else-if="errorMsg && !list.length" class="empty">
+      <Glyph name="alert" :size="34"/>
       <p>{{ errorMsg }}</p>
+      <button class="btn btn-tonal btn-sm" @click="doSearch(true)">重试</button>
     </div>
 
     <div v-else-if="searched && !list.length" class="empty">
-      <span class="emoji">🫙</span>
+      <Glyph name="inbox" :size="34"/>
       <p>没有找到「{{ kw }}」相关活动</p>
     </div>
 
     <div v-else-if="list.length" class="list">
       <ActivityCard v-for="a in list" :key="a.acid" :a="a" @open="open" />
       <div class="more">
+        <span v-if="errorMsg" role="status">{{ errorMsg }}</span>
         <button v-if="!nomore" class="btn btn-ghost btn-sm" :disabled="loading" @click="doSearch(false)">
-          {{ loading ? '加载中…' : '加载更多' }}
+          {{ loading ? '加载中…' : errorMsg ? '重试' : '加载更多' }}
         </button>
         <span v-else class="end">— 没有更多了 —</span>
       </div>
@@ -178,7 +183,7 @@ onMounted(loadHistory)
 
 .hd {
   position: sticky;
-  top: 0;
+  top: var(--safe-top);
   z-index: 5;
   display: flex;
   align-items: center;
@@ -201,6 +206,8 @@ onMounted(loadHistory)
 }
 
 .searchbox {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -213,6 +220,7 @@ onMounted(loadHistory)
 }
 
 .searchbox input {
+  min-width: 0;
   flex: 1;
   border: none;
   outline: none;
@@ -226,8 +234,8 @@ onMounted(loadHistory)
 }
 
 .clear {
-  width: 20px;
-  height: 20px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   background: var(--md-surface-3);
   color: var(--md-on-surface-2);
@@ -278,6 +286,8 @@ onMounted(loadHistory)
 }
 
 .more {
+  align-items: center;
+  gap: 12px;
   display: flex;
   justify-content: center;
   padding: 14px 0;

@@ -1,6 +1,5 @@
-import { Capacitor, registerPlugin } from '@capacitor/core'
-
-const QrScan = registerPlugin<any>('QrScan')
+import { Capacitor } from '@capacitor/core'
+import { QrScan } from '@/core/native'
 
 /**
  * 把签到码 content 画成二维码图片（data URL）。

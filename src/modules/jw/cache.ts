@@ -6,53 +6,21 @@
  * 考试按 30 分钟缓存（页面可手动强制刷新）。
  */
 import { withJw } from '@/core/auth/tickets'
+import { dateKey as fmt } from '@/core/calendar'
+import { mondayOfDate as mondayOf, unitTime } from '@/core/contracts/jw'
 import type { WeekData, CourseItem } from '@/core/contracts/jw'
-import { currentUid } from '@/store/account'
+import { accountGuard, currentUid, onAccountSwitch } from '@/store/account'
 import { getHomeInfo, getCourseTable, getExams, type HomeInfo, type XTable, type XCourse, type ExamItem, type TermCourse } from './api'
 
 const TABLE_KEY = 'erke.jw.xjw.v1'
-const EXAM_KEY = 'erke.jw.exams.v1'
 const TTL = 6 * 60 * 60 * 1000
 const EXAM_TTL = 30 * 60 * 1000
 
 export type { WeekData } from '@/core/contracts/jw'
 export type { HomeInfo, XTable, XCourse, ExamItem, TermCourse }
 
-const pad = (n: number) => String(n).padStart(2, '0')
-const fmt = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-
-/** 某天所在周的周一 */
-export function mondayOf(d = new Date()): Date {
-  const m = new Date(d)
-  m.setDate(d.getDate() - ((d.getDay() + 6) % 7))
-  return m
-}
-
-/**
- * 节次作息（1 起）。
- * 教务课表只给节次不给时间；这里用选课数据里各教学班返回的真实起止时间反推：
- * 1 节 08:00、2 节 09:35 结束、3 节 09:55 开始、4 节 11:30 结束、5 节 12:20 结束、
- * 6 节 14:30 开始、7 节 16:05 结束 —— 每节 45 分钟、课间 5 分钟，两节后有 20 分钟大课间。
- */
-export const UNIT_TIMES: [string, string][] = [
-  ['08:00', '08:45'],
-  ['08:50', '09:35'],
-  ['09:55', '10:40'],
-  ['10:45', '11:30'],
-  ['11:35', '12:20'],
-  ['14:30', '15:15'],
-  ['15:20', '16:05'],
-  ['16:10', '16:55'],
-  ['17:00', '17:45'],
-  ['19:00', '19:45'],
-  ['19:50', '20:35'],
-  ['20:40', '21:25']
-]
-
-export function unitTime(unit: number): [string, string] {
-  const i = Math.max(0, Math.min(UNIT_TIMES.length - 1, (unit || 1) - 1))
-  return UNIT_TIMES[i]
-}
+export { mondayOf, unitTime }
+export { UNIT_TIMES } from '@/core/contracts/jw'
 
 /* ---------------- 本地缓存 ---------------- */
 
@@ -77,13 +45,14 @@ function readAll<T>(key: string): Record<string, T> {
 function readTable(): TableCache | null {
   const all = readAll<TableCache>(TABLE_KEY)
   const hit = all[currentUid.value]
-  return hit && hit.table && Array.isArray(hit.table.courses) ? hit : null
+  return hit?.home?.semesterId && Number.isFinite(hit.at) && Array.isArray(hit.table?.courses) ? hit : null
 }
 
-function writeTable(v: TableCache) {
+function writeTable(owner: string, v: TableCache) {
+  if (!owner || owner !== currentUid.value) return
   try {
     const all = readAll<TableCache>(TABLE_KEY)
-    all[currentUid.value] = v
+    all[owner] = v
     localStorage.setItem(TABLE_KEY, JSON.stringify(all))
   } catch {
     /* 存不下不影响显示 */
@@ -99,23 +68,40 @@ export interface SemesterData {
   stale?: boolean
 }
 
+// 登录预热、首页和完整课表可能同时打开，只共享本账号正在进行的网络请求。
+let pendingTable: Promise<SemesterData> | null = null
+onAccountSwitch(() => { pendingTable = null })
+
 /** 当前学期 + 整学期课表（缓存 6 小时，force 强制重拉） */
 export async function getSemesterTable(force = false): Promise<SemesterData> {
+  if (pendingTable) return pendingTable
+  const owner = currentUid.value
   const hit = readTable()
-  if (!force && hit && Date.now() - hit.at < TTL) {
+  // 周日晚拿到的教学周号在周一零点即失效，不能直接复用到次日早上。
+  const sameWeek = hit && fmt(mondayOf(new Date(hit.at))) === fmt(mondayOf())
+  if (!force && sameWeek && hit.at <= Date.now() && Date.now() - hit.at < TTL) {
     return { home: hit.home, table: hit.table }
   }
-  try {
-    return await withJw(async (cred) => {
-      const home = await getHomeInfo(cred)
-      const table = await getCourseTable(cred, home.semesterId)
-      const prev = readTable()
-      writeTable({ ...(prev || {}), at: Date.now(), home, table })
-      return { home, table }
-    })
-  } catch (e) {
-    if (hit) return { home: hit.home, table: hit.table, stale: true }
+  const assertCurrent = accountGuard()
+  const request = withJw(async (cred) => {
+    const home = await getHomeInfo(cred)
+    assertCurrent()
+    const table = await getCourseTable(cred, home.semesterId)
+    assertCurrent()
+    const prev = readTable()
+    const sameSemester = prev?.home.semesterId === home.semesterId
+    writeTable(owner, { ...(sameSemester ? prev : {}), at: Date.now(), home, table })
+    return { home, table }
+  }).catch(e => {
+    assertCurrent()
+    if (sameWeek) return { home: hit.home, table: hit.table, stale: true }
     throw e
+  })
+  pendingTable = request
+  try {
+    return await request
+  } finally {
+    if (pendingTable === request) pendingTable = null
   }
 }
 
@@ -126,13 +112,12 @@ export async function getHome(force = false): Promise<{ home: HomeInfo; stale?: 
 }
 
 /** 某门课在某一周的格子合并成连续节次块 */
-function blocksOfWeek(table: XTable, course: XTable['courses'][number], weekNo: number): { day: number; start: number; end: number }[] {
-  const cells = course.byWeek[weekNo]
+export function blocksOf(cells: [number, number][]): { day: number; start: number; end: number }[] {
   if (!cells || !cells.length) return []
   const byDay = new Map<number, number[]>()
   for (const [d, u] of cells) {
     const arr = byDay.get(d) || []
-    arr.push(u)
+    if (!arr.includes(u)) arr.push(u)
     byDay.set(d, arr)
   }
   const out: { day: number; start: number; end: number }[] = []
@@ -160,7 +145,9 @@ function blocksOfWeek(table: XTable, course: XTable['courses'][number], weekNo: 
  * @param weekOffset 0 = 本周，1 = 下周，-1 = 上周
  */
 export async function getWeek(weekOffset = 0, force = false): Promise<WeekData> {
+  const assertCurrent = accountGuard()
   const { home, table, stale } = await getSemesterTable(force)
+  assertCurrent()
   const monday = mondayOf(new Date())
   monday.setDate(monday.getDate() + weekOffset * 7)
   const sunday = new Date(monday)
@@ -170,7 +157,7 @@ export async function getWeek(weekOffset = 0, force = false): Promise<WeekData> 
   const courses: CourseItem[] = []
   if (weekNo >= 1) {
     for (const c of table.courses) {
-      for (const b of blocksOfWeek(table, c, weekNo)) {
+      for (const b of blocksOf(c.byWeek?.[weekNo])) {
         const d = new Date(monday)
         d.setDate(monday.getDate() + (b.day - 1))
         const [st, et] = [unitTime(b.start)[0], unitTime(b.end)[1]]
@@ -192,11 +179,12 @@ export async function getWeek(weekOffset = 0, force = false): Promise<WeekData> 
 
   let exams: any[] = []
   try {
-    exams = await getExamListThin(false)
+    exams = examThin((await examsForSemester(home, force)).exams)
   } catch {
     exams = []
   }
 
+  assertCurrent()
   return {
     startDate: fmt(monday),
     endDate: fmt(sunday),
@@ -222,23 +210,27 @@ function examThin(list: ExamItem[]): any[] {
   }))
 }
 
-async function getExamListThin(force: boolean): Promise<any[]> {
-  const hit = readTable()
-  if (!force && hit?.exams && hit.examAt && Date.now() - hit.examAt < EXAM_TTL) return examThin(hit.exams)
-  const { home, table } = await getSemesterTable(false)
-  const r = await withJw((cred) => getExams(cred, home.semesterId))
-  writeTable({ ...(readTable() || { at: Date.now(), home, table }), home, table, examAt: Date.now(), exams: r.exams, courses: r.courses })
-  return examThin(r.exams)
-}
-
 /** 考试列表 + 本学期课程（考试页用） */
 export async function getExamList(force = false): Promise<{ exams: ExamItem[]; courses: TermCourse[]; home: HomeInfo }> {
+  const assertCurrent = accountGuard()
+  const { home } = await getSemesterTable(false)
+  assertCurrent()
+  return examsForSemester(home, force)
+}
+
+async function examsForSemester(home: HomeInfo, force: boolean) {
+  const owner = currentUid.value
   const hit = readTable()
-  if (!force && hit?.exams && hit.examAt && Date.now() - hit.examAt < EXAM_TTL) {
+  if (!force && hit?.home.semesterId === home.semesterId && Array.isArray(hit.exams) &&
+      hit.examAt && hit.examAt <= Date.now() && Date.now() - hit.examAt < EXAM_TTL &&
+      fmt(new Date(hit.examAt)) === fmt(new Date()) && fmt(mondayOf(new Date(hit.at))) === fmt(mondayOf())) {
     return { exams: hit.exams, courses: hit.courses || [], home: hit.home }
   }
-  const { home, table } = await getSemesterTable(false)
   const r = await withJw((cred) => getExams(cred, home.semesterId))
-  writeTable({ ...(readTable() || { at: Date.now(), home, table }), home, table, examAt: Date.now(), exams: r.exams, courses: r.courses })
+  if (owner !== currentUid.value) throw new Error('账号已切换')
+  const latest = readTable()
+  if (latest && latest.home.semesterId === home.semesterId) {
+    writeTable(owner, { ...latest, examAt: Date.now(), exams: r.exams, courses: r.courses })
+  }
   return { exams: r.exams, courses: r.courses, home }
 }

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "c-night",
   "name": "夜航看板",
-  "author": "二课助手",
+  "author": "徽程小助手",
   "description": "深石墨底 + 电光黄绿，等宽数字与票券式看板；适合夜间与快速扫读。",
   "colors": {
     "light": {

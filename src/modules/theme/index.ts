@@ -6,12 +6,13 @@ import { defineModule } from '@/core/module/types'
 import { registerPack, setPack, themeState } from '@/core/theme/engine'
 import { moduleEnabled } from '@/core/module/prefs'
 import defaultPack from './packs/default.json'
+import swissPack from './packs/a-swiss.json'
 import mistPack from './packs/b-mist.json'
 import nightPack from './packs/c-night.json'
 import campusPack from './packs/d-campus.json'
 
-/** 内置主题：A 瑞士日程（默认）、B 雾光桌面、C 夜航看板、D 校园画报 */
-export const BUILTIN_PACKS = [defaultPack, mistPack, nightPack, campusPack] as const
+/** 内置主题：青岚校园（默认）、A 瑞士日程、B 雾光桌面、C 夜航看板、D 校园画报 */
+export const BUILTIN_PACKS = [defaultPack, swissPack, mistPack, nightPack, campusPack] as const
 
 export default defineModule({
   id: 'theme',

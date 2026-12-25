@@ -39,7 +39,7 @@ const templatePretty = MINIMAL_THEME_TEXT
 /** 导入必填清单的纯文本版（方便复制给 GPT 或留档） */
 const CHECKLIST_TEXT = [
   '主题 JSON 必须是合法 JSON（无注释、无尾逗号、双引号），可以带代码围栏或前后说明文字。',
-  '必须字段：schemaVersion=1、id（小写字母开头，1-32 位小写字母/数字/连字符，不能用 default / b-mist / c-night / d-campus）、name（非空，≤24 字）、colors.light、colors.dark。',
+  '必须字段：schemaVersion=1、id（小写字母开头，1-32 位小写字母/数字/连字符，不能用 default / a-swiss / b-mist / c-night / d-campus）、name（非空，≤24 字）、colors.light、colors.dark。',
   `colors.light 与 colors.dark 各必须包含这 ${REQUIRED_COLORS.length} 个颜色键（值必须是 #RRGGBB）：${REQUIRED_COLORS.join('、')}`,
   '对比度建议（仅提醒、不拦截）：正文 on-surface 对 surface/surface-1/2/3 建议 ≥7:1；次要文字 on-surface-2 建议 ≥4.5:1；按钮/容器内文字 on-primary、on-primary-container、on-secondary-container、on-tertiary-container、on-error/success/warning/accent-container 建议 ≥4.5:1；主色/强调/错误/成功/警告/强调色及 secondary/tertiary 对 surface 建议 ≥3:1；outline 对 surface 建议 ≥1.15:1、对 surface-1 ≥1.12:1；surface-3 对 surface ≥1.08:1。不达标只会在导入后列出提醒，仍可正常使用。',
   '可选字段：author、description、preferMode（light/dark/auto）、shape（radius-xs/sm/md/lg/xl/full）、shadows（light/dark 的 1/2/3 阴影）、colors.<mode>.extras（cat-de/zhi/ti/mei/lao/he 对 surface ≥3:1；course 为 6-10 项 {bg,fg,bar}，fg 对 bg ≥4.5:1）、css（≤30000 字符，自动加 !important；禁 @import、</style>、javascript:、expression(、url(http)）、slots（≤24 个 HTML 片段，禁 script/iframe/style/link/内联事件）、mounts（≤20 条声明式插入）、js（≤20000 字符主题脚本，禁网络/eval/cookie/localStorage/window.open/改 location）。'

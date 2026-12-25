@@ -5,9 +5,8 @@
  * 这里只拿得到「有哪些学工号、绑在哪个 uid 上」，点一下再让原生去填。
  * 这样即使有人打开调试工具，也翻不到任何一条密码。
  */
-import { Capacitor, registerPlugin } from '@capacitor/core'
-
-const CasLogin = registerPlugin<any>('CasLogin')
+import { Capacitor } from '@capacitor/core'
+import { CasLogin } from '@/core/native'
 
 export const credSupported = Capacitor.isNativePlatform()
 

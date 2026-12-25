@@ -9,12 +9,11 @@
  *   - 登录后先教务后请假要【串行】：两条链同时换票时，后一条常把前一张判失效；
  *   - 会改服务端数据的请假调用要带 sessionOnly（只对会话类报错重试），防止重复提交。
  */
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor } from '@capacitor/core'
+import { CasLogin } from '@/core/native'
 import { campus, saveCampus, clearCampus, jwReady, leaveReady } from '@/store/campus'
-import { currentAccount } from '@/store/account'
+import { accountGuard, currentAccount, onAccountSwitch } from '@/store/account'
 import { onReloginSuccess, reloginFor } from '@/session'
-
-const CasLogin = registerPlugin<any>('CasLogin')
 
 const NATIVE = Capacitor.isNativePlatform()
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -26,8 +25,9 @@ export interface TicketProvider<T = any> {
   ready(): boolean
   /** 把缓存凭据组装成业务调用要的形状 */
   get(): T
-  /** 用 CASTGC 换票并落盘（模块内 saveCampus），失败直接抛错 */
+  /** 换票和落盘分开：切换账号后不能把旧结果写给新账号。 */
   exchange(castgc: string): Promise<T>
+  commit(cred: T, castgc: string): void
   /** 换票失败时记下原因，不能把上一张还能用的票清掉 */
   reportError(message: string, castgc: string): void
 }
@@ -57,7 +57,9 @@ export async function readCastgc(): Promise<string> {
  * 缓存里有也不直接用：重新登录换了新票据后，旧缓存会让换票一直报「CASTGC 已失效」。
  */
 export async function getCastgc(): Promise<string> {
+  const assertCurrent = accountGuard()
   const live = await readCastgc()
+  assertCurrent()
   if (live) {
     if (live !== campus.castgc) saveCampus({ castgc: live })
     return live
@@ -67,16 +69,20 @@ export async function getCastgc(): Promise<string> {
 
 /** 拿 CASTGC：短等 Cookie 落盘；真没有就用记住的密码静默续一次认证中心会话 */
 async function ensureCastgc(): Promise<string> {
+  const assertCurrent = accountGuard()
   let castgc = await getCastgc()
   for (let i = 0; i < 3 && !castgc; i++) {
     await sleep(300)
+    assertCurrent()
     castgc = await getCastgc()
   }
+  assertCurrent()
   if (castgc) return castgc
 
   const uid = currentAccount.value?.uid
   if (uid) {
     const r = await reloginFor(uid).catch(() => null)
+    assertCurrent()
     if (r?.ok) {
       castgc = await getCastgc()
       if (castgc) return castgc
@@ -99,6 +105,10 @@ function owner(): string {
 }
 
 const jobs = new Map<string, Promise<any>>()
+onAccountSwitch(() => {
+  jobs.clear()
+  renewJob = null
+})
 
 /** 取某模块凭据：缓存有效直接用，否则用 CASTGC 换一次（同一时刻只换一次） */
 export async function ensureTicket<T = any>(id: string, force = false): Promise<T> {
@@ -108,24 +118,32 @@ export async function ensureTicket<T = any>(id: string, force = false): Promise<
   const running = jobs.get(id)
   if (running) return running as Promise<T>
 
+  const assertCurrent = accountGuard()
   const job = (async () => {
-    const castgc = await ensureCastgc()
+    let castgc = await ensureCastgc()
+    assertCurrent()
     try {
       let cred: T
       try {
         cred = await p.exchange(castgc)
       } catch (e: any) {
+        assertCurrent()
         if (!CASTGC_ERR.test(msgOf(e))) throw e
         // 票据被判失效：先静默续一次认证中心会话再试，别让用户手动重登
         const uid = currentAccount.value?.uid
         const r = uid ? await reloginFor(uid).catch(() => null) : null
+        assertCurrent()
         if (!r?.ok) throw e
-        const fresh = await getCastgc()
-        if (!fresh) throw e
-        cred = await p.exchange(fresh)
+        castgc = await getCastgc()
+        assertCurrent()
+        if (!castgc) throw e
+        cred = await p.exchange(castgc)
       }
+      assertCurrent()
+      p.commit(cred, castgc)
       return cred
     } catch (e) {
+      assertCurrent()
       p.reportError(msgOf(e), castgc)
       throw e
     }
@@ -134,7 +152,7 @@ export async function ensureTicket<T = any>(id: string, force = false): Promise<
   try {
     return await job
   } finally {
-    jobs.delete(id)
+    if (jobs.get(id) === job) jobs.delete(id)
   }
 }
 
@@ -144,16 +162,26 @@ export async function withTicket<T = any, R = any>(
   fn: (cred: T) => Promise<R>,
   opts: { sessionOnly?: boolean } = {}
 ): Promise<R> {
+  const assertCurrent = accountGuard()
+  async function run(force: boolean) {
+    assertCurrent()
+    const cred = await ensureTicket<T>(id, force)
+    assertCurrent()
+    const result = await fn(cred)
+    assertCurrent()
+    return result
+  }
   try {
-    return await fn(await ensureTicket<T>(id))
+    return await run(false)
   } catch (e: any) {
+    assertCurrent()
     const m = msgOf(e)
     if (!NATIVE || /仅 App 内可用/.test(m)) throw e
     // 连不上（网络/代理证书）不是票据问题：原样抛出，别续登也别说会话失效
     if (/^连不上/.test(m)) throw e
     if (opts.sessionOnly && !SESSION_ERR.test(m)) throw e
     if (CASTGC_ERR.test(m)) await renewCastgc()
-    return await fn(await ensureTicket<T>(id, true))
+    return run(true)
   }
 }
 
@@ -163,20 +191,23 @@ let renewJob: Promise<void> | null = null
 /** 认证中心的票据作废了：清掉它，用本机保存的学号密码静默再登一次认证中心 */
 function renewCastgc(): Promise<void> {
   if (renewJob) return renewJob
-  renewJob = (async () => {
+  const assertCurrent = accountGuard()
+  const job = (async () => {
     try {
       await CasLogin.clearSession()
     } catch {
       /* 清不掉也照样试，登录窗口里还会再清 */
     }
+    assertCurrent()
     saveCampus({ castgc: '' })
     const r = await reloginFor(undefined, { force: true, interactive: false }).catch(() => null)
     if (!r?.ok) {
       throw new Error('统一认证已过期，请在「登录」页用自己的账号重新登录一次（教务和请假都要靠这次登录）')
     }
   })()
-  renewJob.finally(() => (renewJob = null)).catch(() => undefined)
-  return renewJob
+  renewJob = job
+  job.finally(() => { if (renewJob === job) renewJob = null }).catch(() => undefined)
+  return job
 }
 
 /* ---------------- 内核对外保留的语义化包装（页面里按业务名调用） ---------------- */
@@ -221,13 +252,16 @@ function snapshot(): CampusStatus {
  * 第一张失败而后面成功时，等 400ms 补换第一张一次。
  */
 export async function loginCampus(waitMs = 8000): Promise<CampusStatus> {
+  const assertCurrent = accountGuard()
   const castgc = await getCastgc()
+  assertCurrent()
   if (castgc) saveCampus({ castgc, owner: owner() })
 
   const list = [...providers]
   const job = (async () => {
     let firstFailed = false
     for (let i = 0; i < list.length; i++) {
+      assertCurrent()
       const p = list[i]
       let ok = false
       try {
@@ -240,11 +274,13 @@ export async function loginCampus(waitMs = 8000): Promise<CampusStatus> {
       if (i > 0 && ok && firstFailed) {
         firstFailed = false
         await sleep(400)
+        assertCurrent()
         await ensureTicket(list[0].id, true).catch(() => undefined)
       }
     }
   })()
   await Promise.race([job, sleep(waitMs)])
+  assertCurrent()
   return snapshot()
 }
 
@@ -254,9 +290,11 @@ export async function loginCampus(waitMs = 8000): Promise<CampusStatus> {
  */
 onReloginSuccess(() => {
   if (!NATIVE) return
+  const assertCurrent = accountGuard()
   void (async () => {
     try {
       const live = await readCastgc()
+      assertCurrent()
       const renewed = !!live && live !== campus.castgc
       if (providers.some((p) => !p.ready()) || renewed) await loginCampus(0)
     } catch {

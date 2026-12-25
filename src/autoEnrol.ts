@@ -23,14 +23,14 @@
  * 定时静默重登已被移除（频繁换票会被认证中心风控、还会和多设备互踢），
  * 改成开抢前由原生只读探活 + 用户在收藏页手动「刷新登录」。
  */
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor } from '@capacitor/core'
+import { AutoEnrol } from '@/core/native'
 import { enrol } from '@/api'
 import { SessionExpiredError } from '@/api/client'
 import { accountOf, accountState, currentUid } from '@/store/account'
 import { coEnrol, coEnrolActivity } from '@/store/coEnrol'
 import { autoEnrolFavorites, enrolStartOf, getFavorite, setResult, type Favorite } from '@/store/favorite'
 
-const AutoEnrol = registerPlugin<any>('AutoEnrol')
 
 export const NATIVE = Capacitor.isNativePlatform()
 

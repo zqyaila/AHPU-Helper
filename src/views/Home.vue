@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { showAlert } from '@/core/ui/dialog'
 import { useRouter } from 'vue-router'
+import Glyph from '@/components/Glyph.vue'
+import { newestFirst } from '@/features/activities/list'
 import ActivityCard from '@/components/ActivityCard.vue'
 import AccountSheet from '@/components/AccountSheet.vue'
 import { multiUser } from '@/env'
@@ -31,7 +33,7 @@ import {
 import {
   activeType,
   lists,
-  pages,
+  errors, resetFeed, fetchPage,
   states,
   ignoreFilter,
   savedScroll,
@@ -45,15 +47,14 @@ import {
   soonExhausted,
   soonError,
   scanSoon,
+  resetSoon,
   soonStale
 } from '@/store/soon'
 import { ensureSession } from '@/session'
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor } from '@capacitor/core'
 
 const NATIVE = Capacitor.isNativePlatform()
-
-/** 原生扫码插件（zxing-android-embedded 封装） */
-const QrScan = registerPlugin<any>('QrScan')
+import { QrScan } from '@/core/native'
 
 /** 账号快捷切换面板 */
 const sheetOpen = ref(false)
@@ -85,7 +86,7 @@ const tabs: { key: TabKey; label: string; hint: string }[] = [
   { key: 'soon', label: '即将报名', hint: '全校还没到报名时间的活动' }
 ]
 
-function isRemote(t: TabKey): t is ListType {
+function isRemote(t: TabKey): t is 0 | 3 {
   return typeof t === 'number'
 }
 
@@ -96,10 +97,12 @@ const isServerTab = computed(() => isRemote(activeType.value))
 /** 参与筛选的栏目：服务端列表和全校扫描结果用同一套筛选条件 */
 const filterableTab = computed(() => isServerTab.value || isSoonTab.value)
 
-/** 当前栏目的说明文案（写在脚本里，模板里的内联箭头推断不出类型） */
-const errorMsg = ref('')
+const errorMsg = computed(() => {
+  const t = activeType.value
+  return isRemote(t) ? errors[t] : t === 'soon' ? soonError.value : ''
+})
 const sentinel = ref<HTMLElement | null>(null)
-let observer: IntersectionObserver | null = null
+
 
 /** 服务端列表：按筛选条件过滤后按发布时间倒序 */
 const remoteShown = computed(() => {
@@ -107,11 +110,7 @@ const remoteShown = computed(() => {
   if (!isRemote(t)) return []
   const raw = lists[t] || []
   const filtered = ignoreFilter.value ? raw : filterActivities(raw, settings)
-  return [...filtered].sort((a, b) => {
-    const ta = parseTime(a.pubdatetime)?.getTime() || 0
-    const tb = parseTime(b.pubdatetime)?.getTime() || 0
-    return tb - ta
-  })
+  return newestFirst(filtered)
 })
 
 /** 收藏数据放 localStorage，改动后 bump 一次触发重算（切 tab、增删、开关都要） */
@@ -132,11 +131,7 @@ const favMap = computed(() => {
 /** 全校即将报名：与其它栏目同一套筛选条件，按开抢时间升序（最近要抢的排最前） */
 const soonShown = computed(() => {
   const filtered = ignoreFilter.value ? soonList.value : filterActivities(soonList.value, settings)
-  return [...filtered].sort(
-    (a, b) =>
-      (parseTime(a.enrolstartdatetime)?.getTime() || 0) -
-      (parseTime(b.enrolstartdatetime)?.getTime() || 0)
-  )
+  return filtered
 })
 
 /** 空态与计数统一看这个 */
@@ -195,41 +190,33 @@ function accountLabel() {
 }
 
 async function load(type: ListType, reset = false) {
-  if (states[type] === 'loading') return
-  if (!reset && states[type] === 'nomore') return
-  states[type] = 'loading'
-  errorMsg.value = ''
-  if (reset) {
-    pages[type] = 0
-    lists[type] = []
-  }
   try {
-    const page = pages[type] || 0
-    const data = await getActivities(type, page, 10)
-    if (!data.length) {
-      states[type] = 'nomore'
-      return
-    }
-    lists[type] = page === 0 ? data : [...lists[type], ...data]
-    pages[type] = page + 1
-    // 后端每页 50 条且不返回总数，只有返回空数组才代表到底
-    states[type] = data.length === 0 ? 'nomore' : 'idle'
-    // 收集主办方名称，用于补全"学院"下拉选项
-    rememberOrgNames(data)
-  } catch (e: any) {
-    states[type] = 'idle'
-    errorMsg.value = e?.message || '加载失败'
-    if (e?.name === 'SessionExpiredError') {
-      // 不再直接跳登录页。
-      //
-      // 以前这里 replace 到 /login?auto=1，用户看到的就是「莫名其妙蹦到选账号
-      // 那一页」——尤其是在自动重登还在进行、或者一屏请求同时失效的时候。
-      // 现在把重登条摆出来：要重试、要换学号都由用户点，页面本身不动。
-      reloginErr.value = e?.message || '登录已失效'
+    const data = await fetchPage(type, reset, page => getActivities(type, page, 10))
+    if (data?.length) rememberOrgNames(data)
+  } catch (e) {
+    if (pageAlive && e instanceof Error && e.name === 'SessionExpiredError') {
+      reloginErr.value = e.message || '登录已失效'
       relogin.value = 'fail'
     }
   }
 }
+
+function more() {
+  const t = activeType.value
+  if (isRemote(t)) return load(t)
+  if (t === 'soon') return scanSoon({ pages: 2 })
+}
+
+// v-if 切换栏目、空态或首次加载都会替换列表尾部的元素。
+watch(sentinel, (el, _, cleanup) => {
+  if (!el || typeof IntersectionObserver === 'undefined') return
+  const io = new IntersectionObserver(entries => {
+    if (sentinel.value !== el || errorMsg.value || !hasMore.value) return
+    if (entries.some(entry => entry.isIntersecting)) more()
+  }, { rootMargin: '240px' })
+  io.observe(el)
+  cleanup(() => io.disconnect())
+}, { flush: 'post' })
 
 function switchTab(t: TabKey) {
   if (activeType.value === t) return
@@ -352,16 +339,8 @@ function ensureCollege() {
 function syncAccountCache() {
   const uid = accountState.currentId
   if (cacheOwner.value === uid) return
-  cacheOwner.value = uid
-  for (const k of [0, 3, 5]) {
-    lists[k] = []
-    pages[k] = 0
-    states[k] = 'idle'
-  }
-  soonList.value = []
-  ignoreFilter.value = false
-  savedScroll.value = 0
-  activeType.value = 3
+  resetFeed(uid)
+  resetSoon()
 }
 
 let pageAlive = false
@@ -370,7 +349,6 @@ let pageAlive = false
 function onAccountSwitched() {
   favTick.value++
   relogin.value = 'idle'
-  soonList.value = []
   syncAccountCache()
   ensureCollege()
   if (!pageAlive) return
@@ -622,32 +600,15 @@ onMounted(async () => {
     /* 认领失败就当没有，不影响首页 */
   }
 
-
   ensureCollege()
 
   // 返回首页时接着上次的栏目走：有缓存就不重新请求，避免列表闪一下
   const first = activeType.value
-  if (isRemote(first) && !lists[first].length) await load(first, true)
+  if (isRemote(first) && !lists[first].length && states[first] !== 'nomore') await load(first, true)
   if (first === 'soon' && (!soonList.value.length || soonStale())) scanSoon({ reset: true })
 
   await nextTick()
-  if (sentinel.value) {
-    observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries[0].isIntersecting || !hasMore.value) return
-        const cur = activeType.value
-        if (isRemote(cur)) {
-          if (states[cur] === 'idle') load(cur)
-        } else if (cur === 'soon' && soonState.value !== 'loading') {
-          // 即将报名是边扫边找，继续往更早的活动翻
-          scanSoon({ pages: 2 })
-        }
-      },
-      { rootMargin: '240px' }
-    )
-    observer.observe(sentinel.value)
-  }
-
+  if (!pageAlive) return
   // 路由的 scrollBehavior 一般已经还原过位置；列表刚渲染完高度不够时会被截断，这里补一次
   if (savedScroll.value > 0 && window.scrollY === 0) {
     const y = savedScroll.value
@@ -660,8 +621,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   // 记下滚动位置；栏目和数据都在 store 里，返回时不会丢
   savedScroll.value = window.scrollY || document.documentElement.scrollTop || 0
-  observer?.disconnect()
-  observer = null
+  if (reloginTimer) clearTimeout(reloginTimer)
   pageAlive = false
   offAccountSwitch()
 })
@@ -670,8 +630,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page home" @touchstart.passive="onPullStart" @touchmove.passive="onPullMove" @touchend.passive="onPullEnd" @touchcancel.passive="onPullEnd">
-    <header class="hd">
+  <div class="page home campus-page" @touchstart.passive="onPullStart" @touchmove.passive="onPullMove" @touchend.passive="onPullEnd" @touchcancel.passive="onPullEnd">
+    <header class="hd campus-head">
       <h1>第二课堂</h1>
       <div class="hd-right">
         <button class="icon-btn" aria-label="搜索" @click="router.push('/search')">
@@ -687,7 +647,7 @@ onBeforeUnmount(() => {
           ref="avatarEl"
           class="avatar"
           :class="{ open: sheetOpen }"
-          aria-label="切换账号"
+          :aria-label="multiUser() ? '切换账号' : '我的'"
           @click="onAvatar"
         >
           <img v-if="currentAccount?.avatar" :src="currentAccount.avatar" alt="" />
@@ -703,7 +663,7 @@ onBeforeUnmount(() => {
       <button
         v-for="t in tabs"
         :key="t.key"
-        class="seg-item"
+        class="seg-item" :aria-pressed="activeType === t.key"
         :class="{ on: activeType === t.key }"
         @click="switchTab(t.key)"
       >
@@ -761,14 +721,15 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-else-if="errorMsg && !shown.length" class="empty">
-      <span class="emoji">😕</span>
+      <Glyph name="alert" :size="36"/>
       <p>{{ errorMsg }}</p>
       <button class="btn btn-tonal btn-sm" @click="refresh">重试</button>
     </div>
 
     <div v-else-if="!shown.length" class="empty">
-      <span class="emoji">{{ isFavTab ? '⭐' : isSoonTab ? '⏳' : '🗂️' }}</span>
-      <p v-if="isSoonTab">
+      <Glyph :name="isFavTab ? 'star' : isSoonTab ? 'clock' : 'inbox'" :size="36"/>
+      <p v-if="hiddenCount">当前结果均被筛选隐藏</p>
+      <p v-else-if="isSoonTab">
         {{
           soonState === 'loading'
             ? '正在查找即将报名的活动…'
@@ -780,6 +741,7 @@ onBeforeUnmount(() => {
       <button v-if="isFavTab" class="btn btn-ghost btn-sm" @click="switchTab(3)">
         去可报名列表看看
       </button>
+      <button v-else-if="hasMore" class="btn btn-tonal btn-sm" @click="more">继续加载</button>
       <button v-else-if="isSoonTab" class="btn btn-ghost btn-sm" @click="scanSoon({ reset: true })">
         重新查找
       </button>
@@ -809,7 +771,7 @@ onBeforeUnmount(() => {
           <span class="soon-when">{{ openIn(a) }}</span>
         </div>
       </div>
-      <div ref="sentinel" class="sentinel">
+      <div v-if="!errorMsg" ref="sentinel" class="sentinel">
         <span v-if="soonState === 'loading'">查找中…</span>
         <span v-else-if="soonExhausted">— 已扫描最近 {{ soonScanned }} 条活动 —</span>
         <button v-else class="btn btn-ghost btn-sm" @click="scanSoon({ pages: 2 })">
@@ -820,13 +782,16 @@ onBeforeUnmount(() => {
 
     <div v-else class="list">
       <ActivityCard v-for="a in remoteShown" :key="a.acid" :a="a" @open="open" />
-      <div ref="sentinel" class="sentinel">
+      <div v-if="!errorMsg" ref="sentinel" class="sentinel">
         <span v-if="states[curRemote] === 'loading'">加载中…</span>
         <span v-else-if="!hasMore">— 已加载全部 {{ rawCount }} 条 —</span>
         <button v-else class="btn btn-ghost btn-sm" @click="load(curRemote)">加载更多</button>
       </div>
     </div>
 
+    <div v-if="errorMsg && shown.length" class="sentinel" role="status">
+      {{ errorMsg }} <button class="btn btn-tonal btn-sm" @click="more">重试</button>
+    </div>
     <!-- 上滑刷新提示 -->
     <Transition name="pull-fade">
       <div v-if="pullState" class="pull-tip" :class="pullState">
@@ -840,308 +805,26 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.home {
-  /* 底栏 fixed：底部内边距自己留，最后一个活动才不会被压在底栏下面 */
-  padding: calc(var(--safe-top) + 14px) 14px calc(var(--tabbar-h) + var(--safe-bottom) + 20px);
-}
-
-.hd {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.hd-left h1 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 800;
-  letter-spacing: 0.3px;
-}
-
-.hd-left p {
-  margin: 3px 0 0;
-  font-size: 12px;
-  color: var(--md-on-surface-3);
-  max-width: 210px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hd-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.icon-btn {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--radius-full);
-  background: var(--md-surface);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--md-on-surface-2);
-  box-shadow: var(--shadow-1);
-}
-
-.avatar {
-  position: relative;
-  width: 38px;
-  height: 38px;
-  border-radius: var(--radius-full);
-  flex: none;
-  background: var(--md-surface-2);
-  color: var(--md-on-surface-2);
-  font-size: 13px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--md-outline);
-}
-
-.avatar img {
-  width: 100%;
-  height: 100%;
-  border-radius: var(--radius-full);
-  object-fit: cover;
-  display: block;
-}
-
-/* 展开状态下头像加一圈主色描边，和下面垂出来的面板连成一体 */
-.avatar.open {
-  border-color: var(--md-primary);
-  box-shadow: 0 0 0 2px var(--md-primary-container);
-}
-
-/* 多个账号时头像右上角显示账号数，暗示"这里可以切换" */
-.acc-dot {
-  position: absolute;
-  top: -3px;
-  right: -3px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--radius-full);
-  background: var(--md-primary);
-  color: #fff;
-  border: 1.5px solid var(--md-surface);
-  font-size: 9.5px;
-  font-style: normal;
-  font-weight: 800;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.seg {
-  display: flex;
-  gap: 6px;
-  padding: 4px;
-  background: var(--md-surface-2);
-  border-radius: var(--radius-full);
-  margin-bottom: 10px;
-}
-
-.search-row {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.search-entry {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 44px;
-  padding: 0 14px;
-  background: var(--md-surface);
-  border-radius: var(--radius-full);
-  box-shadow: var(--shadow-1);
-  color: var(--md-on-surface-3);
-  font-size: 13.5px;
-  min-width: 0;
-}
-
-.scan-btn {
-  flex: none;
-  width: 44px;
-  height: 44px;
-  border-radius: var(--radius-full);
-  background: var(--md-primary);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: var(--shadow-1);
-}
-
-.scan-btn:disabled {
-  opacity: 0.6;
-}
-
-.scan-btn:active {
-  transform: scale(0.94);
-}
-
-/* 扫码方式选择 */
-.scan-mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.45);
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  z-index: 120;
-}
-
-.scan-sheet {
-  width: 100%;
-  max-width: 640px;
-  background: var(--md-surface);
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  padding: 18px 18px calc(18px + var(--safe-bottom));
-  animation: up 0.22s ease;
-}
-
-@keyframes up {
-  from {
-    transform: translateY(40px);
-    opacity: 0.7;
-  }
-}
-
-.scan-sheet h3 {
-  margin: 0 0 14px;
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.scan-opt {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  margin-bottom: 9px;
-  border-radius: var(--radius-md);
-  background: var(--md-surface-1);
-  text-align: left;
-}
-
-.scan-opt:active {
-  background: var(--md-surface-2);
-}
-
-.so-ico {
-  flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-sm);
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.so-txt {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.so-txt strong {
-  font-size: 13.5px;
-  font-weight: 650;
-}
-
-.so-txt em {
-  font-style: normal;
-  font-size: 11px;
-  color: var(--md-on-surface-3);
-}
-
-.seg-item {
-  flex: 1;
-  height: 36px;
-  border-radius: var(--radius-full);
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--md-on-surface-2);
-  transition: all 0.18s ease;
-}
-
-.seg-item.on {
-  background: var(--md-surface);
-  color: var(--md-primary);
-  box-shadow: var(--shadow-1);
-}
-
-.filter-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-  padding: 0 2px;
-}
-
-.filter-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  max-width: 68%;
-  padding: 0 11px;
-  border-radius: var(--radius-full);
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.filter-chip svg {
-  flex: none;
-}
-
-.minus {
-  flex: none;
-  font-size: 10.5px;
-  font-weight: 800;
-  padding: 0 5px;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--md-primary) 20%, transparent);
-}
-
-.count {
-  font-size: 11.5px;
-  color: var(--md-on-surface-3);
-}
-
-.showall {
-  width: 100%;
-  padding: 9px 12px;
-  margin-bottom: 10px;
-  border-radius: var(--radius-sm);
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
-  font-size: 12px;
-  font-weight: 600;
-  text-align: center;
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
+.hd-right {display:flex;align-items:center;gap:8px}
+.avatar {position:relative;display:grid;place-items:center;width:38px;height:38px;padding:0;border-radius:50%;font-weight:650;background:var(--md-primary-container);color:var(--md-on-primary-container)}
+.avatar img {width:38px;height:38px;object-fit:cover;border-radius:50%}
+.avatar.open {outline:2px solid var(--md-primary)}
+.acc-dot {position:absolute;right:-4px;top:-4px;background:var(--md-primary);color:var(--md-on-primary);border-radius:18px;font:600 10px/17px var(--font);min-width:17px}
+.seg {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--md-outline)}
+.seg-item {font-size:clamp(13px,3.7vw,15px);height:44px;padding:0;color:var(--md-on-surface-2);position:relative}
+.seg-item.on {font-weight:700;color:var(--md-primary)}
+.seg-item.on::after {content:'';display:block;position:absolute;width:22px;bottom:-1px;left:50%;transform:translateX(-50%);height:3px;background:currentColor;border-radius:4px}
+.filter-line {display:flex;justify-content:space-between;align-items:center;margin:9px 0}
+.filter-chip {display:flex;max-width:78%;align-items:center;gap:6px;min-height:36px;padding:0 10px;color:var(--md-on-surface-2);background:var(--md-surface-2);border-radius:10px;font-size:12px}
+.filter-chip svg {flex:none}
+.minus {color:var(--md-primary)}
+.count {font-size:12px;color:var(--md-on-surface-3)}
+.showall {width:100%;margin-bottom:12px;padding:10px;background:var(--md-primary-container);color:var(--md-on-primary-container);border-radius:10px}
+.list {display:flex;flex-direction:column;gap:12px}
+.seg + .list,.seg + .login-bar {margin-top:16px}
+.fav-bar {flex-wrap:wrap}
+.sw,.rm,.fav-add {min-height:36px}
+.sw input:focus-visible + .track {outline:2px solid var(--md-primary)}
 /* 收藏页顶部的登录状态条 */
 .login-bar {
   display: flex;
@@ -1356,6 +1039,44 @@ onBeforeUnmount(() => {
   color: var(--md-on-surface-3);
 }
 
+.sk-card {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  background: var(--md-surface);
+  border-radius: var(--radius-lg);
+}
+
+.sk-img {
+  width: 92px;
+  height: 92px;
+  flex: none;
+  border-radius: var(--radius-md);
+}
+
+.sk-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.sk-t1 {
+  height: 15px;
+  width: 82%;
+}
+.sk-t2 {
+  height: 12px;
+  width: 55%;
+}
+.sk-t3 {
+  height: 12px;
+  width: 40%;
+  margin-top: auto;
+}
+
+
 /* 上滑刷新提示（固定在底栏上方） */
 .pull-tip {
   position: fixed;
@@ -1405,123 +1126,5 @@ onBeforeUnmount(() => {
 .pull-fade-enter-from,
 .pull-fade-leave-to {
   opacity: 0;
-}
-
-.sk-card {
-  display: flex;
-  gap: 12px;
-  padding: 12px;
-  background: var(--md-surface);
-  border-radius: var(--radius-lg);
-}
-
-.sk-img {
-  width: 92px;
-  height: 92px;
-  flex: none;
-  border-radius: var(--radius-md);
-}
-
-.sk-body {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 4px;
-}
-
-.sk-t1 {
-  height: 15px;
-  width: 82%;
-}
-.sk-t2 {
-  height: 12px;
-  width: 55%;
-}
-.sk-t3 {
-  height: 12px;
-  width: 40%;
-  margin-top: auto;
-}
-
-/* ===== 方向 A 瑞士日程覆盖：纸面、细线、选中线、固定名额列 ===== */
-.home {
-  padding: calc(var(--safe-top) + 18px) 20px calc(var(--tabbar-h) + var(--safe-bottom) + 24px);
-  background: var(--md-surface-1);
-}
-.hd {
-  margin-bottom: 4px;
-  align-items: center;
-}
-.hd h1 {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 700;
-  letter-spacing: -0.4px;
-  color: var(--md-on-surface);
-}
-.hd-right {
-  gap: 2px;
-}
-.icon-btn {
-  width: 38px;
-  height: 38px;
-  background: transparent;
-  box-shadow: none;
-  color: var(--md-on-surface);
-}
-.icon-btn:disabled {
-  opacity: 0.5;
-}
-.avatar {
-  width: 34px;
-  height: 34px;
-  margin-left: 4px;
-  border-radius: 50%;
-  background: var(--md-surface-2);
-  border: 1px solid var(--md-outline);
-  font-weight: 700;
-}
-.seg {
-  gap: 22px;
-  padding: 0;
-  margin: 8px 0 6px;
-  background: transparent;
-  border-radius: 0;
-  border-bottom: 1px solid var(--md-outline);
-}
-.seg-item {
-  flex: none;
-  height: auto;
-  padding: 0 0 10px;
-  border-radius: 0;
-  font-size: 14.5px;
-  font-weight: 500;
-  color: var(--md-on-surface-2);
-}
-.seg-item.on {
-  background: transparent;
-  box-shadow: inset 0 -2px 0 var(--md-primary);
-  color: var(--md-primary);
-  font-weight: 700;
-}
-.filter-line {
-  margin-bottom: 8px;
-}
-.filter-chip {
-  height: 26px;
-  border-radius: 4px;
-  background: transparent;
-  border: 1px solid var(--md-outline);
-  color: var(--md-on-surface-2);
-  font-weight: 500;
-}
-.showall {
-  border-radius: 6px;
-  background: var(--md-surface-2);
-  color: var(--md-on-surface-2);
-}
-.list {
-  gap: 0;
 }
 </style>

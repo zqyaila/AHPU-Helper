@@ -1,6 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { reloginFor } from '@/session'
-import { accountOf, currentCookie, currentUid, normalizeCookie } from '@/store/account'
+import { accountGuard, accountOf, currentCookie, currentUid, normalizeCookie } from '@/store/account'
 
 export const HOST = 'http://2ndc.ahpu.edu.cn'
 /** 运行在原生壳里：走原生 HTTP 绕开 CORS；网页版：走同源 /api 反代 */
@@ -122,10 +122,12 @@ function normalize(data: any, status: number): any {
  * 成功了用新的 cookie 重放这次请求；不行才把 SessionExpiredError 抛给页面。
  */
 export async function req<T = any>(path: string, o: ReqOptions = {}): Promise<T> {
+  const assertCurrent = accountGuard()
   try {
     return await send<T>(path, o)
   } catch (e) {
     if (!(e instanceof SessionExpiredError) || !NATIVE || o.retried) throw e
+    assertCurrent()
     // 替别人发请求时也试着救一次：静默登录换出来的票如果是**他**的，
     // 就正好能重放；如果是别人的，reloginFor 不会乱动当前账号，只会失败。
     // 这条是「共同报名/签到不用手动检查其他账号登录状态」的基础。

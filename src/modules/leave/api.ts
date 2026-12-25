@@ -8,7 +8,7 @@
  * ⚠️ UA 必须是普通浏览器：带 cpdaily 的 UA 会被导去今日校园自己的 OAuth，拿不到 CAS 页面。
  */
 import { CookieJar, request, CPDAILY_UA } from '@/api/campus/http'
-import { saveCampus } from '@/store/campus'
+import { campus, saveCampus } from '@/store/campus'
 
 const BASE = 'https://ahpu.campusphere.net'
 const APP = BASE + '/wec-counselor-leave-apps'
@@ -93,7 +93,7 @@ function absorbCookie(cred: LeaveCred, res: { headers: Record<string, string> })
   const raw = res.headers['set-cookie'] || ''
   const m = /MOD_AUTH_CAS=([^;,\s]+)/.exec(raw)
   const v = m ? m[1].trim() : ''
-  if (v && v !== cred.cookie) {
+  if (v && v !== cred.cookie && campus.leaveCookie === cred.cookie) {
     cred.cookie = v
     try {
       saveCampus({ leaveCookie: v })

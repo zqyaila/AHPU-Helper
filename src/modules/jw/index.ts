@@ -43,10 +43,9 @@ export default defineModule({
       label: '教务',
       ready: jwReady,
       get: currentCred,
-      exchange: async (castgc) => {
-        const cred = await xjwLogin(castgc)
+      exchange: xjwLogin,
+      commit: (cred, castgc) => {
         saveCampus({ owner: owner(), castgc, xjwSess: cred.cookie, xjwVia: cred.via || 'direct', jwError: '' })
-        return cred
       },
       reportError: (message, castgc) => saveCampus({ castgc, jwError: message })
     })

@@ -20,7 +20,8 @@
  *   3. 后台不弹窗：App 不可见时只尝试静默，不启动 Activity（系统也会拦）
  *   4. 失败退避：避免「失败→到处触发→又失败」的雪崩
  */
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor } from '@capacitor/core'
+import { AutoEnrol, CasLogin } from '@/core/native'
 import {
   accountOf,
   currentAccount,
@@ -30,9 +31,6 @@ import {
   upsertAccount
 } from '@/store/account'
 import { whoami } from '@/identity'
-const CasLogin = registerPlugin<any>('CasLogin')
-/** 静默重登拿到新 cookie 后，要把原生闹钟任务里的旧凭据一起换掉 */
-const AutoEnrol = registerPlugin<any>('AutoEnrol')
 
 const NATIVE = Capacitor.isNativePlatform()
 /** 认证中心也没会话时，这么久内不再自动重试（用户主动点仍可强制）

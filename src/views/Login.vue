@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { registerPlugin, Capacitor } from '@capacitor/core'
-import { accountState, currentAccount, rebindUid, upsertAccount } from '@/store/account'
+import { Capacitor } from '@capacitor/core'
+import { CasLogin } from '@/core/native'
+import { accountState, currentAccount, rebindUid, setAccountProfile, upsertAccount } from '@/store/account'
 import { reloginFor } from '@/session'
 import { getUserDetail } from '@/api'
 import { inferCollege } from '@/data/colleges'
@@ -20,7 +21,6 @@ import {
 } from '@/loginCreds'
 import type { CredEntry } from '@/loginCreds'
 
-const CasLogin = registerPlugin<any>('CasLogin')
 
 const router = useRouter()
 const route = useRoute()
@@ -223,8 +223,6 @@ onMounted(async () => {
 /** 网页版登录收尾：会话已在同源 Cookie 里，这里只需拿 uid 与资料 */
 async function finishWebLogin(uid: string) {
   loading.value = true
-  // 同样先登记不切号，等确认是同一个人再切
-  upsertAccount({ uid, cookie: 'web' }, { activate: false })
   try {
     const u = await getUserDetail(uid, 'web')
     const realXh = String(u?.xh || '').trim()
@@ -284,11 +282,7 @@ async function startLogin(uid?: string, user?: string) {
     const newCookie = String(res.cookie)
     const expectXh = String(acc?.xh || user || '').trim()
 
-    // 先把这张票登记进账号列表，但**不切换当前账号**。
-    // 以前这里直接 upsert 并切号：万一窗口里登成了别人，首页和收藏会立刻
-    // 切到那个空账号上，用户就以为「收藏全没了」，账号列表还多出个陌生人。
-    upsertAccount({ uid: newUid, cookie: newCookie }, { activate: false })
-
+    // 先核对再落盘：单账号模式下即使只是临时登记，也会提前清理旧账号。
     let u: any = null
     try {
       // 明确用这张票去问：不依赖「当前账号」是谁
@@ -400,12 +394,10 @@ async function fillProfile(uid: string) {
   const acc = accountState.accounts.find((a) => a.uid === uid)
   if (!acc) return
   try {
-    const u = await getUserDetail()
+    const u = await getUserDetail(uid, acc.cookie)
     const major = u?.zy || ''
     const college = inferCollege(major)
-    upsertAccount({
-      uid,
-      cookie: acc.cookie,
+    setAccountProfile(uid, {
       name: u?.xm || acc.name,
       xh: u?.xh || acc.xh,
       avatar: u?.avatar || acc.avatar,
@@ -500,7 +492,6 @@ function applyManual() {
   const uid = uidm[1]
   const cookie = `JSESSIONID=${m[1]}`
   loading.value = true
-  upsertAccount({ uid, cookie }, { activate: false })
   getUserDetail(uid, cookie)
     .then((u) => {
       const realXh = String(u?.xh || '').trim()
@@ -533,7 +524,7 @@ function applyManual() {
   <div class="login">
     <div class="hero">
       <div class="logo">二课</div>
-      <h1 @click="onTitleTap">二课助手</h1>
+      <h1 @click="onTitleTap">徽程小助手</h1>
       <p>安徽工程大学 · 第二课堂</p>
     </div>
 

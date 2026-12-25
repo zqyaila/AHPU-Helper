@@ -29,10 +29,9 @@ export default defineModule({
       label: '请假',
       ready: leaveReady,
       get: () => ({ cookie: campus.leaveCookie }),
-      exchange: async (castgc) => {
-        const cred = await leaveLogin(castgc)
+      exchange: leaveLogin,
+      commit: (cred, castgc) => {
         saveCampus({ owner: owner(), castgc, leaveCookie: cred.cookie, leaveError: '' })
-        return cred
       },
       reportError: (message, castgc) => saveCampus({ castgc, leaveError: message })
     })

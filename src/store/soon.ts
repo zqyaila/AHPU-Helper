@@ -24,6 +24,18 @@ export const soonScanned = ref(0)
 export const soonExhausted = ref(false)
 export const soonAt = ref(0)
 export const soonError = ref('')
+let generation = 0
+
+export function resetSoon() {
+  generation++
+  soonState.value = 'idle'
+  soonList.value = []
+  soonPages.value = 0
+  soonScanned.value = 0
+  soonAt.value = 0
+  soonExhausted.value = false
+  soonError.value = ''
+}
 
 export function soonStale(): boolean {
   return Date.now() - soonAt.value > STALE_MS
@@ -58,14 +70,9 @@ export async function scanSoon(opts: { reset?: boolean; pages?: number } = {}) {
   if (soonState.value === 'loading') return
   if (!reset && soonExhausted.value) return
 
-  if (reset) {
-    soonList.value = []
-    soonPages.value = 0
-    soonScanned.value = 0
-    soonExhausted.value = false
-    soonError.value = ''
-  }
-
+  if (reset) resetSoon()
+  const token = generation
+  soonError.value = ''
   soonState.value = 'loading'
   try {
     for (let i = 0; i < pages; i++) {
@@ -74,19 +81,20 @@ export async function scanSoon(opts: { reset?: boolean; pages?: number } = {}) {
         break
       }
       const data = await getActivities(0, soonPages.value, 10)
+      if (generation !== token) return
       soonPages.value++
       soonScanned.value += data.length
       absorb(data)
       // 返回空数组才是真正的到底（后端不返回总数）
-      if (!data.length) {
+      if (!data.length || soonPages.value >= MAX_PAGES) {
         soonExhausted.value = true
         break
       }
     }
     soonAt.value = Date.now()
   } catch (e: any) {
-    soonError.value = e?.message || '查找失败'
+    if (generation === token) soonError.value = e?.message || '查找失败'
   } finally {
-    soonState.value = 'done'
+    if (generation === token) soonState.value = 'done'
   }
 }

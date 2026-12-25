@@ -68,7 +68,7 @@ function backFromGroup() {
   else goBack()
 }
 
-/** 各模块贡献给设置页的分区（外观、宿舍定位…），内核只负责排序渲染 */
+/** 各模块贡献给设置页的分区（外观、主题…），内核只负责排序渲染 */
 const extraSections = computed(() =>
   collectSettings().map((s) => ({ id: s.id, view: defineAsyncComponent(s.component) }))
 )
@@ -893,7 +893,7 @@ async function doReset() {
       </template>
 
       <template v-if="activeGroup === 'look'">
-      <!-- 模块贡献的设置分区：外观（主题模块）、宿舍定位（请假模块）… -->
+      <!-- 模块贡献的设置分区：外观（主题模块）… -->
       <component v-for="sec in extraSections" :key="sec.id" :is="sec.view" />
 
       <!-- 模块/底栏栏目开关 -->
@@ -936,7 +936,7 @@ async function doReset() {
       </template>
 
       <p class="about">
-        二课助手 v{{ APP_VERSION }}<br />
+        徽程小助手 v{{ APP_VERSION }}<br />
         非官方客户端，数据来自安徽工程大学第二课堂系统<br />
         登录信息仅存储在本机
       </p>

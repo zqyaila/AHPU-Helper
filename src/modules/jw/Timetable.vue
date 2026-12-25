@@ -6,7 +6,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { goBack } from '@/nav'
 import { ensureJw } from '@/core/auth/tickets'
-import { getSemesterTable, unitTime, type HomeInfo, type XTable, type XCourse } from './cache'
+import { blocksOf, getSemesterTable, unitTime, type HomeInfo, type XTable, type XCourse } from './cache'
 
 const WD = ['一', '二', '三', '四', '五', '六', '日']
 
@@ -76,32 +76,6 @@ interface CellBlock {
   start: number
   end: number
   course: XCourse
-}
-
-function blocksOf(cells: [number, number][]): { day: number; start: number; end: number }[] {
-  const byDay = new Map<number, number[]>()
-  for (const [d, u] of cells) {
-    const arr = byDay.get(d) || []
-    arr.push(u)
-    byDay.set(d, arr)
-  }
-  const out: { day: number; start: number; end: number }[] = []
-  for (const [day, units] of byDay) {
-    units.sort((a, b) => a - b)
-    let s = units[0]
-    let p = units[0]
-    for (let i = 1; i <= units.length; i++) {
-      const u = units[i]
-      if (u === p + 1) {
-        p = u
-        continue
-      }
-      out.push({ day, start: s, end: p })
-      s = u
-      p = u
-    }
-  }
-  return out
 }
 
 /** 当前所选周的格子块 */

@@ -18,8 +18,8 @@ android {
         applicationId "cn.ahpu.erke.release"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 133
-        versionName "4.1.0"
+        versionCode 134
+        versionName "4.1.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -43,6 +43,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 可选的独立体验包，与正式版使用不同的安装目录和应用数据。
+            if (project.hasProperty('erkePreview')) {
+                applicationIdSuffix ".preview"
+                versionNameSuffix "-preview"
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
@@ -50,6 +57,9 @@ android {
                 signingConfig signingConfigs.release
             }
         }
+    }
+    if (project.hasProperty('erkePreview')) {
+        sourceSets.debug.res.srcDir 'src/preview/res'
     }
 }
 

@@ -229,3 +229,25 @@ select {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+.campus-page {
+  padding: calc(var(--safe-top) + 18px) clamp(14px, 4.5vw, 24px) calc(var(--tabbar-h) + var(--safe-bottom) + 28px);
+}
+.campus-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.campus-head h1 { margin: 0; font-size: 25px; font-weight: 750; letter-spacing: -.5px }
+.campus-head .icon-btn {
+  width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--md-surface); box-shadow: var(--shadow-1); color: var(--md-on-surface);
+}
+.activity-list { display: flex; flex-direction: column; gap: 12px }
+button:focus-visible, [role="button"]:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px }
+button:disabled { cursor: default }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important }
+}

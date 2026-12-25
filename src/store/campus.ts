@@ -107,7 +107,8 @@ export function saveCampus(patch: Partial<CampusCred>) {
   if (patch.leaveCookie) {
     if (!('leaveAt' in patch)) patch = { ...patch, leaveAt: Date.now() }
   }
-  Object.assign(campus, patch, { updatedAt: Date.now() })
+  if (uid !== currentUid.value) return
+  Object.assign(campus, patch, { owner: uid, updatedAt: Date.now() })
   if (uid) bucket[uid] = { ...campus, owner: uid }
   persist()
 }
@@ -139,16 +140,12 @@ export function clearAllCampus() {
  * 凭证还在有效期内就直接可用；过期了 ensure* 会自己续，续不上才提示重登。
  * 同一个人只是换了 uid（rebindUid）时，把那份记录改名即可。
  */
-onAccountSwitch((uid, prev) => {
-  if (campus.owner === uid && uid) return
-
-  // rebindUid：同一个人换了 id，记录跟着改名
-  if (prev && bucket[prev] && !accountState.accounts.some((a) => a.id === prev)) {
-    bucket[uid] = { ...bucket[prev], owner: uid }
+onAccountSwitch((uid, prev, rebound) => {
+  // 删除 A 后自动切到 B 与 A 本人改绑 UID 不同，只有显式改绑才能迁移凭据。
+  if (prev && bucket[prev] && (rebound || !accountState.accounts.some(a => a.id === prev))) {
+    if (rebound && uid) bucket[uid] = { ...bucket[prev], owner: uid }
     delete bucket[prev]
     persist()
-    hydrate(uid)
-    return
   }
 
   hydrate(uid)

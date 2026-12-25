@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 
 const config: CapacitorConfig = {
   appId: 'cn.ahpu.erke.release',
-  appName: '二课助手 Release',
+  appName: '徽程小助手 Release',
   webDir: 'dist',
   android: {
     // 业务站点是 http 明文，WebView 内需要允许混合内容

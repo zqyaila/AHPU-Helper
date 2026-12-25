@@ -1,47 +1,49 @@
-# AHPU-Helper · 二课助手 Release 框架代码
+# AHPU-Helper · 徽程小助手 Release 框架代码
 
-这是「二课助手」的精简版（release 变体）框架代码与安装包。
-包名：`cn.ahpu.erke.release`，与正常版 `cn.ahpu.erke` 可同时安装。
+这是「徽程小助手」重构版（release 精简变体）的框架代码与安装包，基于 Codex 重构后的 v4.0.7 源码合并最新改动。
+包名：`cn.ahpu.erke.release`，与正式版 `cn.ahpu.erke` 可同时安装。
 
 ## 本版本移除的功能
 
-- 开抢自动报名（含自动报名开关、后台闹钟排程、保活引导弹窗）
+- 开抢自动报名（含开关、后台闹钟排程、保活引导弹窗）
 - 宿舍定位 / 应急销假
-- 设置里的「后台保活」「数据刷新」与「使用帮助」
+- 设置中的「后台保活」「数据刷新」与「使用帮助」
 
-## 保留的功能
+## 已包含的功能
 
-- 首页今日安排 / 周课表（今日安排里的跨日二课折叠到「查看更多」）
-- 二课活动列表（可报名 / 全部活动 / 我的收藏 / 即将报名，支持上滑刷新）
-- 活动筛选（普通：所在班级；高级：校级排除 / 院级学院 / 班级 + 校区）
+- 今日安排 / 周课表；今日安排里的跨日二课折叠到「查看更多」
+- 二课活动列表（可报名 / 全部活动 / 我的收藏 / 即将报名），支持上滑刷新
+- 活动筛选、搜索、日历、扫码签到、问题反馈
 - 教务系统（课表、考试、成绩、计划完成情况、选课、评教）
 - 请假（不含宿舍定位应急销假）
-- 主题系统、模块管理、扫码签到、问题反馈
-- 应用内下载更新（更新源为 Cloudflare R2）
+- 主题系统、模块管理
+- 应用内下载更新（更新源 Cloudflare R2，应用内下载 APK 并调起安装器）
+- 考试页「时间 · 地点 · 座位 N 号」分隔展示
 
 ## 安装包
 
-- `erke-v4.1.0-release.apk`（本仓库根目录，release 后缀精简版）
+- `erke-v4.1.1-release.apk`（本仓库根目录，release 后缀精简版，versionCode 134）
 
 ## 目录说明
 
-- `src/core/`：内核（模块注册、换票、主题引擎、通用弹窗等）
+- `src/core/`：内核（模块注册、换票、主题引擎、日历、通用弹窗等）
+- `src/features/`：日程模型、活动列表等特性模块
 - `src/modules/`：业务模块（教务 jw / 请假 leave / 主题 theme）
 - `src/views/`、`src/components/`：页面与通用组件
-- `src/api/`、`src/store/`：请求封装与本地状态（接口地址/逻辑随源码提供用于编译）
+- `src/api/`、`src/store/`：请求封装与本地状态
 - `android/`：Capacitor Android 壳与原生插件
 
 ## 未包含的内容
 
-抓包/接口文档、开发日志、`release/` 服务端与发布脚本、部署配置、iOS 工程等均未上传；
+抓包/接口文档、开发日志、`release/` 服务端与发布脚本、部署配置、iOS 工程、项目交接书等未上传；
 签名密钥与发布凭据不入库。
 
 ## 构建
 
 ```bash
-npm install
+npm ci
 VITE_EDITION=release npm run build
-# 将 dist 复制到 android/app/src/main/assets/public 后：
+npx cap sync android
 cd android && ./gradlew.bat assembleRelease
 ```
 
