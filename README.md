@@ -17,7 +17,7 @@
 - 教务系统（课表、考试、成绩、计划完成情况、选课、评教）
 - 请假（不含宿舍定位应急销假）
 - 主题系统、模块管理
-- 应用内下载更新（更新源 Cloudflare R2，应用内下载 APK 并调起安装器）
+- 应用内下载更新（Cloudflare R2）：dev / 正常 / release 三个版本各读各的更新清单（latest-dev.json / latest.json / latest-release.json），互不串包
 - 考试页「时间 · 地点 · 座位 N 号」分隔展示
 
 ## 安装包

@@ -9,7 +9,7 @@ import { reactive } from 'vue'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { fetchLatestRelease, compareVersion, formatSize, type ReleaseInfo } from '@/api/update'
 import { showAlert } from '@/core/ui/dialog'
-import { IS_RELEASE_EDITION } from '@/edition'
+import { IS_DEV_EDITION, IS_RELEASE_EDITION } from '@/edition'
 import pkg from '../package.json'
 
 const AppUpdate = registerPlugin<any>('AppUpdate')
@@ -108,7 +108,8 @@ export async function startUpdate(): Promise<void> {
   try {
     if (Capacitor.isNativePlatform()) {
       hookProgress()
-      const name = `erke-v${updatePrompt.version}${IS_RELEASE_EDITION ? '-release' : ''}.apk`
+      const suffix = IS_DEV_EDITION ? '-dev' : IS_RELEASE_EDITION ? '-release' : ''
+      const name = `erke-v${updatePrompt.version}${suffix}.apk`
       await AppUpdate.downloadAndInstall({ url: updatePrompt.apkUrl, name })
       updatePrompt.busy = false
       updatePrompt.stage = ''

@@ -2,16 +2,17 @@
  * 应用内更新检查。
  *
  * 更新源：Cloudflare R2 桶 app-releases（公开读取域名）。
- *   - 正常 / dev 包读 latest.json（erke-vX.apk）
+ *   - dev 包读 latest-dev.json（只更新到 erke-vX-dev.apk）
+ *   - 正常包读 latest.json（erke-vX.apk）
  *   - release 精简包读 latest-release.json（erke-vX-release.apk）
  * 清单字段：{ version, notes, file, apkUrl?, size, publishedAt }
  * 下载由原生 AppUpdatePlugin.downloadAndInstall 在应用内完成并调起安装器，不再跳浏览器。
  */
-import { IS_RELEASE_EDITION } from '@/edition'
+import { UPDATE_MANIFEST } from '@/edition'
 
 /** R2 桶 app-releases 的公开访问域名（r2.dev 托管域） */
 export const R2_PUBLIC = 'https://pub-fda265d7c7ad469f8c42e7fc2505d59b.r2.dev'
-const MANIFEST = IS_RELEASE_EDITION ? 'latest-release.json' : 'latest.json'
+const MANIFEST = UPDATE_MANIFEST
 
 export interface ReleaseInfo {
   /** 去掉 v 前缀的版本号，如 4.1.0 */
