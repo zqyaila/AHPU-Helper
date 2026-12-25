@@ -53,6 +53,18 @@ test('跨日、零点结束和时间不全的活动', () => {
   assert.deepEqual(rows.map(r => [r.start, r.end]), [[0,60]])
   assert.equal(status(agendaFor(day, [], [activity('x','09:00')])[0], 0, 900), 'unknown')
 })
+test('超过一天的活动不参与时间冲突，也不影响其他安排', () => {
+  // 26 小时：12-30 08:00 ~ 12-31 10:00，在 12-31 占 [00:00, 10:00]
+  const long = { acid: 'long', startdatetime: '2026-12-30 08:00', enddatetime: '2026-12-31 10:00' }
+  const rows = agendaFor(day, [], [long, activity('s', '09:00', '11:00')])
+  assert.deepEqual(rows.map(r => r.long), [true, false])
+  assert.deepEqual(rows.map(r => r.conflict), [false, false])
+  // 刚好一天不算超过一天，照常参与冲突判定
+  const exactly = { acid: 'e', startdatetime: '2026-12-30 09:00', enddatetime: '2026-12-31 09:00' }
+  const rows2 = agendaFor(day, [], [exactly, activity('x', '08:00', '10:00')])
+  assert.deepEqual(rows2.map(r => r.long), [false, false])
+  assert.deepEqual(rows2.map(r => r.conflict), [true, true])
+})
 test('缺省节次按教务作息推算，不根据猜测的时间判定冲突', () => {
   const rows = agendaFor(day, [{ date:dateKey(day), startUnit:6, endUnit:7 }], [activity('x','14:45','16:00')])
   assert.equal(rows[0].start, 870)

@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Capacitor } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
 import TabBar from '@/components/TabBar.vue'
-import Onboarding from '@/components/Onboarding.vue'
 import ThemeWelcome from '@/core/ui/ThemeWelcome.vue'
-import { onboard } from '@/store/onboard'
 import { loadEnv, multiUser } from '@/env'
 import { checkUpdate, updatePrompt, closeUpdatePrompt } from '@/updatePrompt'
 import AppDialog from '@/core/ui/AppDialog.vue'
@@ -21,10 +19,6 @@ import { firstTabPath } from '@/store/tabOrder'
 import { canGoBack, isTopLevel } from '@/nav'
 
 const route = useRoute()
-/** 首次进入（且已登录、不在登录页）才引导 */
-const showOnboard = computed(
-  () => !onboard.done && isLoggedIn.value && route.path !== '/login'
-)
 const router = useRouter()
 
 const CHECK_KEY = 'erke.update.checkedAt'
@@ -174,7 +168,6 @@ onMounted(async () => {
 
     <!-- 首次进入的主题选择（只提示一次，选完可在设置里改） -->
     <ThemeWelcome />
-    <Onboarding v-if="showOnboard" />
     <!-- 崩溃恢复提示 -->
     <div v-if="reviveTip" class="revive-tip">{{ reviveTip }}</div>
     <!-- 全局确认 / 提示弹窗与更新弹窗 -->

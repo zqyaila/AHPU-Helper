@@ -29,6 +29,8 @@ export interface Entry {
   endText: string
   exact: boolean
   conflict: boolean
+  /** 长期活动：总时长超过一天（24 小时），不参与时间冲突判定 */
+  long: boolean
   /** 跨日二课活动：开始与结束不在同一天（含跨过当天的后续天） */
   crossDay: boolean
 }
@@ -50,7 +52,7 @@ function courseEntry(c: CourseItem, i: number): Entry {
     start: from, end: until > from ? until : null,
     startText: start == null ? `第${c.startUnit}节` : c.startTime.slice(0, 5),
     endText: until <= from ? '' : end == null ? `约 ${fallback}` : c.endTime.slice(0, 5),
-    exact: start != null && end != null && end > start, conflict: false, crossDay: false
+    exact: start != null && end != null && end > start, conflict: false, long: false, crossDay: false
   }
 }
 
@@ -67,6 +69,8 @@ function activityEntry(a: PersonalActivity, day: Date, i: number): Entry | null 
   const end = exact ? daysBetween(day, endDate) * 1440 + minuteOf(endDate) : null
   if (offset < 0 || (offset > 0 && (end == null || end <= 0))) return null
   const crossDay = !!(endDate && dateKey(endDate) !== dateKey(startDate))
+  // 活动总时长超过一天（24 小时）：长期活动不参与时间冲突判定
+  const long = exact && !!endDate && endDate.getTime() - startDate.getTime() > 86400000
   const id = a.hdbh || a.acid || a.ACID
   return {
     key: `a-${id || i}`, kind: 'act', to: id ? `/detail/${encodeURIComponent(id)}` : '',
@@ -76,7 +80,7 @@ function activityEntry(a: PersonalActivity, day: Date, i: number): Entry | null 
     startText: offset ? '跨日' : timed ? clockText(startDate) : '全天',
     end: end == null ? null : Math.min(end, 1440),
     endText: exact ? end >= 1440 ? '24:00' : clockText(endDate) : '',
-    exact, conflict: false, crossDay
+    exact, conflict: false, long, crossDay
   }
 }
 
@@ -94,7 +98,7 @@ export function agendaFor(day: Date, courses: CourseItem[], mine: PersonalActivi
   // 排序后，仅需和之前结束最晚的精确区间比较；相邻不算冲突。
   let longest: Entry | undefined
   for (const row of rows) {
-    if (!row.exact) continue
+    if (!row.exact || row.long) continue
     if (longest && row.start < longest.end!) row.conflict = longest.conflict = true
     if (!longest || row.end! > longest.end!) longest = row
   }

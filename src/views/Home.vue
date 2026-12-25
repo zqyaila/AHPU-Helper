@@ -50,10 +50,8 @@ import {
   resetSoon,
   soonStale
 } from '@/store/soon'
-import { ensureSession } from '@/session'
 import { Capacitor } from '@capacitor/core'
 
-const NATIVE = Capacitor.isNativePlatform()
 import { QrScan } from '@/core/native'
 
 /** 账号快捷切换面板 */
@@ -193,11 +191,8 @@ async function load(type: ListType, reset = false) {
   try {
     const data = await fetchPage(type, reset, page => getActivities(type, page, 10))
     if (data?.length) rememberOrgNames(data)
-  } catch (e) {
-    if (pageAlive && e instanceof Error && e.name === 'SessionExpiredError') {
-      reloginErr.value = e.message || '登录已失效'
-      relogin.value = 'fail'
-    }
+  } catch {
+    /* 加载错误已由 fetchPage 写入 errors 状态并在列表区提示 */
   }
 }
 
@@ -348,7 +343,6 @@ let pageAlive = false
 /** 切账号之后：收藏、筛选、我的关注都按新账号重算 */
 function onAccountSwitched() {
   favTick.value++
-  relogin.value = 'idle'
   syncAccountCache()
   ensureCollege()
   if (!pageAlive) return
@@ -362,93 +356,6 @@ const offAccountSwitch = onAccountSwitch(() => onAccountSwitched())
 /* ---------- 收藏 ---------- */
 function openFav(f: Favorite) {
   router.push(`/detail/${f.acid}`)
-}
-
-/* ---------- 抢课前手动刷新登录 ---------- */
-const relogin = ref<'idle' | 'busy' | 'ok' | 'fail'>('idle')
-/** 上次失败的真实原因（认证中心里是别人 / 用户关了窗口 …） */
-const reloginErr = ref('')
-let reloginTimer: any = null
-
-const reloginTip = computed(() => {
-  switch (relogin.value) {
-    case 'busy':
-      return '正在自动换一张新会话（几秒）；认证中心也过期时会弹出登录页，学号密码已填好'
-    case 'ok':
-      return '登录已刷新，开抢时用的就是这张新会话'
-    case 'fail':
-      return reloginErr.value || '认证中心里不是这个账号的会话了，需要重新登录一次'
-    default:
-      return '学校会话放久了会失效，抢课前点一下换成新鲜的'
-  }
-})
-
-const reloginLabel = computed(() => {
-  switch (relogin.value) {
-    case 'busy':
-      return '刷新中…'
-    case 'ok':
-      return '已刷新'
-    case 'fail':
-      return '重新登录'
-    default:
-      return '刷新登录'
-  }
-})
-
-/** 连续失败几次才放弃自动、改让用户去登录页手动选账号 */
-let reloginFails = 0
-
-/**
- * 手动刷新一次学校会话。
- *
- * 以前是开抢前每 20 分钟自动静默重登一次，但短时间内反复换 JSESSIONID
- * 容易撞上认证中心的风控（弹验证码、二次校验），而且静默重登要起一次 WebView，
- * 后台还会被系统拦。改回用户主动点：什么时候换由人决定，频率也自然降下来了。
- */
-async function refreshLogin() {
-  if (relogin.value === 'busy') return
-  if (reloginTimer) clearTimeout(reloginTimer)
-  relogin.value = 'busy'
-  reloginErr.value = ''
-  // 静默拿不到就自动开一次可见登录窗口；认证中心里若是别人，会先清掉那份会话再开，
-  // 保证窗口里问的是「你自己」的账号，而不是被 CAS 直接放行成上一个人。
-  const r = await ensureSession(true)
-  relogin.value = r.ok ? 'ok' : 'fail'
-  reloginErr.value = r.ok ? '' : r.reason
-  if (r.ok) {
-    reloginFails = 0
-    reloginTimer = setTimeout(() => {
-      if (relogin.value === 'ok') relogin.value = 'idle'
-    }, 5000)
-  } else {
-    reloginFails++
-  }
-}
-
-function onReloginTap() {
-  // 失败态仍然先重试：现在这条路会自动清会话再开窗口，
-  // 用户拖一下滑块就能回自己账号，比跳去登录页再点一次少一步。
-  // 连着几次都不成（多半是密码/滑块有问题），才交回登录页手动选账号。
-  if (relogin.value === 'fail' && reloginFails >= 3) {
-    relogin.value = 'idle'
-    router.replace({ path: '/login', query: { redirect: '/home' } }).catch(() => {})
-    return
-  }
-  refreshLogin()
-}
-
-/**
- * 「换个学号」：不重试自动那套，直接去登录页自己挑账号。
- *
- * 自动重登一路走下来仍然登成别人时（多半是本机记住的学号/密码对不上，
- * 或者认证中心那份会话怎么都清不掉），必须留一条能让人自己动手的路，
- * 否则界面会一直卡在同一条提示上。
- */
-function goOtherAccount() {
-  relogin.value = 'idle'
-  reloginFails = 0
-  router.replace({ path: '/login', query: { redirect: '/home' } }).catch(() => {})
 }
 
 /** 收藏没写进本地（几乎只有配额满）：明确告诉用户，别让人以为已经存好了 */
@@ -621,7 +528,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   // 记下滚动位置；栏目和数据都在 store 里，返回时不会丢
   savedScroll.value = window.scrollY || document.documentElement.scrollTop || 0
-  if (reloginTimer) clearTimeout(reloginTimer)
   pageAlive = false
   offAccountSwitch()
 })
@@ -692,22 +598,6 @@ onBeforeUnmount(() => {
     >
       {{ ignoreFilter ? '恢复筛选' : `有 ${hiddenCount} 个被筛选隐藏，点此查看全部` }}
     </button>
-
-    <!-- 我的收藏：抢课前手动把会话换成新鲜的（定时自动换太频繁，容易被认证中心风控） -->
-    <!-- 会话失效时其它 tab 也把这条摆出来，比直接跳到登录页温和得多 -->
-    <div v-if="NATIVE && (isFavTab || relogin !== 'idle')" class="login-bar" :class="relogin">
-      <span class="lb-dot" />
-      <div class="lb-body">
-        <strong>账号登录<em v-if="currentAccount?.name"> · {{ currentAccount.name }}</em></strong>
-        <span>{{ reloginTip }}</span>
-      </div>
-      <button v-if="relogin === 'fail'" class="lb-btn ghost" @click="goOtherAccount">
-        换个学号
-      </button>
-      <button class="lb-btn" :disabled="relogin === 'busy'" @click="onReloginTap">
-        {{ reloginLabel }}
-      </button>
-    </div>
 
     <div v-if="loadingFirst" class="list">
       <div v-for="i in 4" :key="i" class="sk-card">
@@ -821,112 +711,10 @@ onBeforeUnmount(() => {
 .count {font-size:12px;color:var(--md-on-surface-3)}
 .showall {width:100%;margin-bottom:12px;padding:10px;background:var(--md-primary-container);color:var(--md-on-primary-container);border-radius:10px}
 .list {display:flex;flex-direction:column;gap:12px}
-.seg + .list,.seg + .login-bar {margin-top:16px}
+.seg + .list {margin-top:16px}
 .fav-bar {flex-wrap:wrap}
 .sw,.rm,.fav-add {min-height:36px}
 .sw input:focus-visible + .track {outline:2px solid var(--md-primary)}
-/* 收藏页顶部的登录状态条 */
-.login-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  margin-bottom: 10px;
-  border-radius: var(--radius-md);
-  background: var(--md-surface);
-  box-shadow: var(--shadow-1);
-}
-
-.lb-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--md-success);
-}
-
-.login-bar.busy .lb-dot {
-  background: var(--md-warning);
-  animation: lb-blink 1s ease-in-out infinite;
-}
-
-.login-bar.ok .lb-dot {
-  background: var(--md-success);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-success) 22%, transparent);
-}
-
-.login-bar.fail .lb-dot {
-  background: var(--md-error);
-}
-
-@keyframes lb-blink {
-  50% {
-    opacity: 0.25;
-  }
-}
-
-.lb-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.lb-body strong {
-  font-size: 12.5px;
-  font-weight: 700;
-}
-
-.lb-body strong em {
-  font-style: normal;
-  color: var(--md-primary);
-}
-
-.lb-body span {
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--md-on-surface-3);
-}
-
-.lb-btn {
-  flex: none;
-  padding: 6px 12px;
-  border: 0;
-  border-radius: var(--radius-full);
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
-  font-size: 12px;
-  font-weight: 650;
-  transition: transform 0.12s, opacity 0.15s;
-}
-
-.lb-btn:active {
-  transform: scale(0.95);
-}
-
-.lb-btn:disabled {
-  opacity: 0.6;
-}
-
-/* 次要动作：失败态才出现，样式弱于主按钮 */
-.lb-btn.ghost,
-.login-bar.fail .lb-btn.ghost {
-  background: transparent;
-  color: var(--md-primary);
-  border: 1px solid var(--md-outline);
-}
-
-.login-bar.ok .lb-btn {
-  background: var(--md-success-container);
-  color: var(--md-success);
-}
-
-.login-bar.fail .lb-btn {
-  background: var(--md-error-container);
-  color: var(--md-error);
-}
-
 /* 收藏项：卡片 + 下方操作栏 */
 .fav-item {
   display: flex;
