@@ -135,23 +135,9 @@ export async function leaveCallRaw(cred: LeaveCred, path: string, body: any = {}
 }
 
 export async function leaveCall<T = any>(cred: LeaveCred, path: string, body: any = {}): Promise<T> {
-  const res = await request({
-    url: `${APP}/leave${path}`,
-    method: 'POST',
-    headers: headers(cred),
-    body: JSON.stringify(body ?? {})
-  })
-  absorbCookie(cred, res)
-  if (res.status === 401 || res.status === 403) throw new Error('请假会话已失效，请重新登录')
-  let o: any
-  try {
-    o = JSON.parse(res.data)
-  } catch {
-    throw new Error(`请假接口返回异常（HTTP ${res.status}）`)
-  }
-  if (o?.datas && o.datas['WEC-HASLOGIN'] === false) throw new Error('请假会话已失效，请重新登录')
-  if (String(o?.code) !== '0') throw new Error(o?.message || `请假接口返回 ${o?.code}`)
-  return o.datas as T
+  const r = await leaveCallRaw(cred, path, body)
+  if (r.code !== '0') throw new Error(r.message || `请假接口返回 ${r.code}`)
+  return r.datas as T
 }
 
 /* ---------------- 业务封装（对应文档 4.3） ---------------- */
@@ -231,7 +217,7 @@ export interface ApplyCondition {
  *   - `allowLeave=1` 只说明类型开放，最终能不能提还要看 checkOnceLeave
  */
 export async function applyCondition(cred: LeaveCred, type = 1): Promise<ApplyCondition> {
-  const r = await leaveCallRaw(cred, '/checkApplyCondition', { type: 1 })
+  const r = await leaveCallRaw(cred, '/checkApplyCondition', { type })
   const d = (r.datas || {}) as any
 
   if (r.code !== '0') {
@@ -299,9 +285,28 @@ export async function typeCfg(cred: LeaveCred, code: number) {
   }
 }
 
+/**
+ * 从列表/详情原始数据里取请假类型 code。
+ * 优先用服务端返回的 code 字段，取不到返回 null（上层再去类型表按名称匹配，仍查不到就报错，不能默认 1）。
+ */
+export function parseLeaveTypeCode(x: any): number | null {
+  if (!x || typeof x !== 'object') return null
+  const raw =
+    x.leaveTypeCode ??
+    x.typeCode ??
+    x.leaveTypeId ??
+    (x.leaveType && typeof x.leaveType === 'object' ? x.leaveType.code : null) ??
+    null
+  if (raw == null || raw === '') return null
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
 export interface LeaveItem {
   id: string
   typeName: string
+  /** 请假类型 code（服务端给了就直达，没给由页面按名称解析） */
+  typeCode: number | null
   start: string
   end: string
   reason: string
@@ -361,7 +366,7 @@ export function statusText(item: any): string {
   const act = Number(item?.actStatus ?? item?.dstStatus)
   if (!Number.isNaN(act) && ACT_TEXT[act]) return ACT_TEXT[act]
 
-  return '已通过'
+  return '未知状态'
 }
 
 /** "12-09 19:00" 或 "2026-12-09 19:00" → 时间戳；解析不了返回 0 */
@@ -423,7 +428,8 @@ export async function listLeaves(cred: LeaveCred, page = 1, size = 20): Promise<
     allowApply: Number(d?.allowApply) === 1,
     rows: rows.map((x: any) => ({
       id: String(x.id ?? x.wid ?? ''),
-      typeName: String(x.leaveTypeName || x.leaveType || '请假'),
+      typeName: String(x.leaveTypeName || (typeof x.leaveType === 'string' ? x.leaveType : '') || '请假'),
+      typeCode: parseLeaveTypeCode(x),
       start: String(x.startTime || ''),
       end: String(x.endTime || ''),
       duration: String(x.leaveTime || ''),
@@ -454,6 +460,8 @@ export async function terminateLeave(cred: LeaveCred, ids: string[], reason: str
 export interface LeaveDetail {
   id: string
   typeName: string
+  /** 请假类型 code（没有则由页面按名称解析，解析不到就报错） */
+  typeCode: number | null
   userName: string
   dorm: string
   start: string
@@ -482,6 +490,14 @@ export async function detailLeave(cred: LeaveCred, id: string, device: string): 
     uaIsCpadaily: true
   })
   const x = d?.detail || {}
+  const topType = (d as any)?.leaveType
+  const typeName = String(
+    x.leaveName ||
+    (typeof x.leaveType === 'string' ? x.leaveType : '') ||
+    (topType && typeof topType === 'object' ? topType.name : '') ||
+    '请假'
+  )
+  const typeCode = parseLeaveTypeCode(x) ?? parseLeaveTypeCode(d)
   const logs = (x.logInfos || []).map((l: any) => ({
     time: String(l.createTime || ''),
     text: [l.nodeName, l.approverName, l.approveOption].filter(Boolean).join(' · ') || '提交',
@@ -489,7 +505,8 @@ export async function detailLeave(cred: LeaveCred, id: string, device: string): 
   }))
   return {
     id: String(x.id || id),
-    typeName: String(x.leaveName || x.leaveType || '请假'),
+    typeName,
+    typeCode,
     userName: String(x.userName || ''),
     dorm: String(x.dormitoryInfo || ''),
     start: String(x.startDate || x.startTime || ''),
@@ -525,9 +542,9 @@ export async function approveFlow(cred: LeaveCred, leaveType: number, startTime:
 }
 
 /** 提交前的"还能不能请"检查：被拦截时给中文原因（code 2210070011） */
-export async function checkOnceLeave(_cred: LeaveCred, _leaveType?: number, _startTime?: string, _endTime?: string) {
+export async function checkOnceLeave(cred: LeaveCred) {
   // 抓包里这个请求体就是 {}：服务端按"当前账号状态"判断
-  const r = await leaveCallRaw(_cred, '/stu/checkOnceLeave', {})
+  const r = await leaveCallRaw(cred, '/stu/checkOnceLeave', {})
   if (r.code === '0') return { ok: true, msg: '' }
   return { ok: false, code: r.code, msg: r.message || `当前不能提交请假（${r.code}）` }
 }
@@ -558,9 +575,7 @@ export async function applyLeave(cred: LeaveCred, p: ApplyInput) {
   const leaveId = newLeaveId()
   const flow = await approveFlow(cred, p.leaveType, p.startTime, p.endTime, leaveId)
 
-  const guard = await checkOnceLeave(cred, p.leaveType, p.startTime, p.endTime)
-  if (!guard.ok) throw new Error(guard.msg || '当前不能提交请假')
-
+  // checkOnceLeave 已由发起页在提交前调用一次，这里不再重复请求（重复提交/多次检查）
   const body = {
     type: 1,
     leaveType: p.leaveType,

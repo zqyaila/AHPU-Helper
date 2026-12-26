@@ -12,10 +12,10 @@ import { reactive } from 'vue'
 import { accountState, currentUid, onAccountSwitch } from './account'
 
 const KEY = 'erke.campus.v2'
-/** 课表按周缓存的 key（在 jwCache.ts 里读写） */
-export const JW_WEEK_KEY = 'erke.jw.week.v1'
 /** 请假列表缓存（Leave.vue 读写） */
 export const LEAVE_CACHE_KEY = 'erke.leave.cache.v1'
+/** 退出登录时要一起清掉的本地业务缓存：课表/考试缓存、宿舍定位 */
+const CLEAR_CACHE_KEYS = [LEAVE_CACHE_KEY, 'erke.jw.xjw.v1', 'erke.dorm.v1']
 
 export interface CampusCred {
   /** 这份凭据属于哪个二课账号 */
@@ -127,8 +127,7 @@ export function clearAllCampus() {
   Object.assign(campus, EMPTY)
   persist()
   try {
-    localStorage.removeItem(JW_WEEK_KEY)
-    localStorage.removeItem(LEAVE_CACHE_KEY)
+    for (const k of CLEAR_CACHE_KEYS) localStorage.removeItem(k)
   } catch {
     /* 忽略 */
   }

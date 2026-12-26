@@ -179,7 +179,11 @@ export async function withTicket<T = any, R = any>(
     if (!NATIVE || /仅 App 内可用/.test(m)) throw e
     // 连不上（网络/代理证书）不是票据问题：原样抛出，别续登也别说会话失效
     if (/^连不上/.test(m)) throw e
+    // 只有会话/票据类错误才值得换票重试：网络错误、解析错误、无权限、业务失败重放没有意义，
+    // 写操作（选课/评教/请假提交）在这些情况下重放还可能重复提交
+    const sessionErr = SESSION_ERR.test(m) || CASTGC_ERR.test(m)
     if (opts.sessionOnly && !SESSION_ERR.test(m)) throw e
+    if (!sessionErr) throw e
     if (CASTGC_ERR.test(m)) await renewCastgc()
     return run(true)
   }
@@ -216,8 +220,10 @@ export const ensureJw = <T = any>(force = false): Promise<T> => ensureTicket<T>(
 export const ensureLeave = <T = any>(force = false): Promise<T> => ensureTicket<T>('leave', force)
 
 /** 教务：凭据过期自动重换一次再重试 */
-export const withJw = <R = any>(fn: (cred: any) => Promise<R>): Promise<R> =>
-  withTicket('jw', fn)
+export const withJw = <R = any>(
+  fn: (cred: any) => Promise<R>,
+  opts: { sessionOnly?: boolean } = {}
+): Promise<R> => withTicket('jw', fn, opts)
 
 /** 请假：opts.sessionOnly 为 true 时只对会话类报错重试（提交/撤销/销假必须开） */
 export const withLeave = <R = any>(

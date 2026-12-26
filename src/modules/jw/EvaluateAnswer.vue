@@ -68,12 +68,8 @@ async function load() {
   try {
     const p = await withJw((cred) => getEvaluatePage(cred, link.value))
     page.value = p
-    // 默认每题选第一个选项（通常为“最满意”），用户可改
-    const init: Record<number, number> = {}
-    for (const q of p.questions) {
-      if (q.id != null && q.options.length) init[q.id] = q.options[0].index
-    }
-    choices.value = init
+    // 不预选任何选项：必须由用户作答（必答题未选会在提交前提示），不再默认补第一个选项
+    choices.value = {}
   } catch (e: any) {
     err.value = String(e?.message || e)
   }
@@ -101,7 +97,7 @@ async function submit(mode: 'finish' | 'storage') {
   err.value = ''
   msg.value = ''
   try {
-    const r = await withJw((cred) => submitEvaluate(cred, page.value!, choices.value, texts.value, mode))
+    const r = await withJw((cred) => submitEvaluate(cred, page.value!, choices.value, texts.value, mode), { sessionOnly: true })
     msg.value = r.message
     msgOk.value = r.ok
     if (r.ok && mode === 'finish') {

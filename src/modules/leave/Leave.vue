@@ -124,7 +124,10 @@ const blockReason = computed(() => {
   return ''
 })
 
+let loadSeq = 0
 async function load() {
+  // 序号：多次刷新时晚返回的旧结果不能覆盖新结果（同 LeaveApply 的 refreshSeq）
+  const seq = ++loadSeq
   loading.value = true
   err.value = ''
   try {
@@ -135,6 +138,7 @@ async function load() {
       withLeave((c) => checkOnceLeave(c)),
       withLeave((c) => listLeaves(c, 1, 20))
     ])
+    if (seq !== loadSeq) return
     if (on.status === 'fulfilled') enabled.value = on.value
     if (bi.status === 'fulfilled') info.value = bi.value
 
@@ -161,9 +165,9 @@ async function load() {
     } else throw list.reason
     writeCache(currentUid.value)
   } catch (e: any) {
-    err.value = String(e?.message || e)
+    if (seq === loadSeq) err.value = String(e?.message || e)
   }
-  loading.value = false
+  if (seq === loadSeq) loading.value = false
 }
 
 /**
@@ -241,11 +245,22 @@ const canReport = computed(() => {
   return ['正在休假中', '已完成', '销假逾期'].includes(t)
 })
 
-/** 详情里的请假类型 code（中文名反查） */
-async function leaveTypeCode(): Promise<number> {
-  const name = detail.value?.typeName || ''
-  const types = await withLeave((c) => leaveTypes(c)).catch(() => [])
-  return Number((types as any[]).find((t: any) => t.name === name)?.code ?? 1) || 1
+/**
+ * 请假类型 code：优先用列表/详情解析时带出的 typeCode，
+ * 实在没有才按类型名去类型表里查；查不到就报错，绝不默认当成 1（事假以外的类型会提交错）。
+ */
+async function resolveTypeCode(item: { typeCode?: number | null; typeName?: string } | null | undefined): Promise<number> {
+  const direct = Number(item?.typeCode)
+  if (item?.typeCode != null && Number.isFinite(direct) && direct > 0) return direct
+  const name = String(item?.typeName || '').trim()
+  if (!name) throw new Error('缺少请假类型信息，请刷新后重试')
+  const types = await withLeave((c) => leaveTypes(c))
+  const hit = (types as any[]).find((t: any) => String(t.name || '').trim() === name)
+  const code = Number(hit?.code)
+  if (!hit || !Number.isFinite(code) || code <= 0) {
+    throw new Error(`未找到请假类型「${name}」对应的编码，请刷新后重试`)
+  }
+  return code
 }
 
 /**
@@ -281,7 +296,7 @@ async function doReport() {
     const address = reportAddr.value.trim()
 
     reportBusy.value = '提交中…'
-    const code = await leaveTypeCode()
+    const code = await resolveTypeCode(detail.value)
     const cfg = await withLeave((c) => typeCfg(c, code)).catch(() => null)
     const approverWid =
       String(detail.value.raw?.detail?.approverWid || detail.value.raw?.detail?.approverId || '')
@@ -312,7 +327,7 @@ async function withdraw() {
   if (!detail.value || withdrawing.value) return
   withdrawing.value = true
   try {
-    const type = Number((detail.value.raw?.detail?.leaveTypeCode) ?? (detail.value.raw?.leaveType?.code ?? 1)) || 1
+    const type = await resolveTypeCode(detail.value)
     await withLeave((cred) => withdrawLeave(cred, detail.value!.id, type))
     closeDetail()
     await load()
@@ -361,8 +376,7 @@ async function withdrawActive() {
   if (!sure) return
   withdrawingActive.value = true
   try {
-    const types = await withLeave((cred) => leaveTypes(cred)).catch(() => [])
-    const code = Number((types as any[]).find((t: any) => t.name === a.typeName)?.code ?? 1)
+    const code = await resolveTypeCode(a)
     await withLeave((cred) => withdrawLeave(cred, a.id, code))
     flash('已撤销')
     await load()

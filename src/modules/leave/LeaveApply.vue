@@ -161,7 +161,7 @@ async function submit() {
     // 整次提交用同一份凭据；只在会话失效时重换票重来，
     // 其它失败（比如网络超时）不自动重发，免得同一条请假提交两次
     await withLeave(async (cred) => {
-      const guard = await checkOnceLeave(cred, typeCode.value, toApi(start.value), toApi(end.value))
+      const guard = await checkOnceLeave(cred)
       if (!guard.ok) throw new Error(guard.msg || '当前不能提交请假')
 
       let attaches: { url: string; type: number }[] = []

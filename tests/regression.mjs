@@ -24,7 +24,7 @@ Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
   removeItem: key => memory.delete(key)
 }})
 const accounts = await load('store/account')
-const { campus, saveCampus } = await load('store/campus')
+const { campus, saveCampus, clearAllCampus } = await load('store/campus')
 const tickets = await load('core/auth/tickets')
 const { getSemesterTable, getWeek } = await load('modules/jw/cache')
 await server.close()
@@ -176,4 +176,35 @@ test('命中教务缓存后合并连续节次、保留间隔，跨周时不复�
   record.at -= 7 * 86400000
   save()
   await assert.rejects(getSemesterTable(), /模块未就绪/)
+})
+
+test('退出登录清掉教务课表、请假与宿舍定位缓存', () => {
+  localStorage.setItem('erke.jw.xjw.v1', '{"a":1}')
+  localStorage.setItem('erke.dorm.v1', '{"b":2}')
+  localStorage.setItem('erke.leave.cache.v1', '{"c":3}')
+  clearAllCampus()
+  assert.equal(localStorage.getItem('erke.jw.xjw.v1'), null)
+  assert.equal(localStorage.getItem('erke.dorm.v1'), null)
+  assert.equal(localStorage.getItem('erke.leave.cache.v1'), null)
+})
+
+test('请假状态未知时显示未知状态，类型 code 解析不默认成 1', async () => {
+  const { statusText, parseLeaveTypeCode } = await load('modules/leave/api')
+  assert.equal(statusText({ status: 99, actStatus: 99 }), '未知状态')
+  assert.equal(parseLeaveTypeCode({ leaveTypeCode: 3 }), 3)
+  assert.equal(parseLeaveTypeCode({ leaveType: { code: 2 } }), 2)
+  assert.equal(parseLeaveTypeCode({ leaveType: '事假' }), null)
+})
+
+test('评教选择题未作答不会自动补第一个选项，必答题未答直接报错', async () => {
+  const { submitEvaluate } = await load('modules/jw/api')
+  const page = {
+    teacherId: 't', semesterId: 's', evaluationLessonId: 'l', evaluationType: '学生评教',
+    questions: [
+      { type: 'question', id: 1, name: '教学态度', questionType: '单选', required: true, proportion: 1,
+        options: [{ index: 0, name: '满意', proportion: 1 }, { index: 1, name: '不满意', proportion: 0 }] }
+    ]
+  }
+  await assert.rejects(() => submitEvaluate({}, page, {}, {}, 'storage'), /必答题/)
+  await assert.rejects(() => submitEvaluate({}, page, { 1: 99 }, {}, 'storage'), /必答题/)
 })

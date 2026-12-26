@@ -74,7 +74,8 @@ onAccountSwitch(() => { pendingTable = null })
 
 /** 当前学期 + 整学期课表（缓存 6 小时，force 强制重拉） */
 export async function getSemesterTable(force = false): Promise<SemesterData> {
-  if (pendingTable) return pendingTable
+  // force=true 时不能复用还没返回的旧请求（否则用户点刷新拿到的还是旧请求）
+  if (pendingTable && !force) return pendingTable
   const owner = currentUid.value
   const hit = readTable()
   // 周日晚拿到的教学周号在周一零点即失效，不能直接复用到次日早上。

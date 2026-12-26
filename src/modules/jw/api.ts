@@ -383,7 +383,9 @@ async function xjwFetch(
     follow: false
   })
   if (r.status >= 500) throw new Error(`教务服务异常 HTTP ${r.status}`)
-  if (r.status === 401 || r.status === 403) throw new Error(SESSION_ERR)
+  // 401 才是会话失效；403 是权限问题，不能当会话失效去换票重试
+  if (r.status === 401) throw new Error(SESSION_ERR)
+  if (r.status === 403) throw new Error('教务没有权限执行该操作（403）')
   if (r.status >= 300 && r.status < 400) {
     const loc = r.headers.location || ''
     // 直连时跳 login.action/authserver 即会话失效；WebVPN 时网关会话过期还会跳回 enclient / sso
@@ -393,14 +395,16 @@ async function xjwFetch(
   }
   if (r.status >= 400) throw new Error(`教务 HTTP ${r.status}`)
   const text = r.data || ''
-  if (!text.trim()) throw new Error(SESSION_ERR)
+  if (!text.trim()) throw new Error('教务返回了空内容，请稍后重试')
   if (/统一身份认证平台|name=["']pwd["']|id=["']pwd["']/.test(text)) {
     if (!/new TaskActivity|stdEvaluate|teach\/grade|myPlanCompl|lessonJSONs|gridtable|courseTable/.test(text)) {
       throw new Error(SESSION_ERR)
     }
   }
-  // WebVPN 网关会话过期时有时 200 返回门户登录页/提示页，同样按会话失效处理
-  if (wv && /enclient|access_token|请重新登录|登录已失效/.test(text) && !/new TaskActivity|homeExt/.test(text)) {
+  // WebVPN 网关会话过期时有时 200 返回门户登录页/提示页；只认登录页本身或明确的失效文案，
+  // 不能看到正常页面脚本里的 access_token 等字样就判失效（会误触发换票重试）
+  if (wv && /请重新登录|登录已失效|会话已失效|统一身份认证平台|name=["']pwd["']|id=["']pwd["']/.test(text)
+      && !/new TaskActivity|homeExt|stdEvaluate|courseTable|gridtable|lessonJSONs/i.test(text)) {
     throw new Error(SESSION_ERR)
   }
   return r
@@ -1004,9 +1008,32 @@ export async function electLesson(
     },
     referer: `${BASE}/stdElectCourse!defaultPage.action?electionProfile.id=${profileId}`
   })
-  const msg = htmlText(r.data) || '教务没有返回提示'
-  const ok = /成功/.test(msg) && !/失败|错误|不能|不可|已满|冲突/.test(msg)
-  return { ok, message: msg }
+  const note = htmlText(r.data) || '教务没有返回提示'
+  // 返回文案只作为提示：是否成功以重新拉取的已选课程状态为准（不能靠匹配“成功”二字，
+  // 教务改一下提示文案就会误报；写操作也不能自动重试）
+  let confirmed = false
+  try {
+    const def = await getElectDefault(cred, profileId)
+    const ids = new Set<number>()
+    for (const id of def.electedIds || []) {
+      const n = Number(id)
+      if (Number.isFinite(n)) ids.add(n)
+    }
+    for (const t of def.taked || []) {
+      const n = Number(t.id)
+      if (Number.isFinite(n)) ids.add(n)
+    }
+    confirmed = ids.has(Number(lessonId)) === elect
+  } catch {
+    return { ok: false, message: `${note}（没能确认结果，请点刷新查看已选课程）` }
+  }
+  if (!confirmed) {
+    return {
+      ok: false,
+      message: `${note}（已选课程里未确认到本次${elect ? '选课' : '退选'}，请刷新后重试）`
+    }
+  }
+  return { ok: true, message: note || (elect ? '选课成功' : '退选成功') }
 }
 
 /* ---------------- 量化评教 ---------------- */
@@ -1172,11 +1199,18 @@ export async function submitEvaluate(
   }
   let n1 = 0
   let n2 = 0
+  const missing: string[] = []
   const qs = page.questions.filter((q) => q.type !== 'subtitle')
   for (const q of qs) {
     const isChoice = q.options.length > 0
     if (isChoice) {
-      const opt = q.options.find((o) => o.index === choices[Number(q.id)]) || q.options[0]
+      const picked = q.id == null ? undefined : choices[Number(q.id)]
+      const opt = picked == null ? undefined : q.options.find((o) => o.index === picked)
+      // 没作答就绝不自动补第一个选项：必答题报错，非必答题不提交该项
+      if (!opt) {
+        if (q.required) missing.push(q.name || `第 ${n1 + n2 + 1} 题`)
+        continue
+      }
       form[`result1_${n1}.questionName`] = q.name
       form[`result1_${n1}.questionId`] = String(q.id ?? '')
       form[`result1_${n1}.content`] = opt.name
@@ -1188,6 +1222,9 @@ export async function submitEvaluate(
       form[`result2_${n2}.content`] = texts[Number(q.id)] || ''
       n2++
     }
+  }
+  if (missing.length) {
+    throw new Error(`还有 ${missing.length} 道必答题未作答：${missing.slice(0, 3).join('、')}${missing.length > 3 ? ' 等' : ''}`)
   }
   form.result1Num = String(n1)
   form.result2Num = String(n2)

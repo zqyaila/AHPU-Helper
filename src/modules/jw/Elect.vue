@@ -132,7 +132,7 @@ async function act(l: ElectLesson, elect: boolean) {
   busyId.value = l.id
   msg.value = ''
   try {
-    const r = await withJw((cred) => electLesson(cred, profileId.value, l.id, elect))
+    const r = await withJw((cred) => electLesson(cred, profileId.value, l.id, elect), { sessionOnly: true })
     showMsg(r.message, r.ok)
     if (r.ok) await load(false)
   } catch (e: any) {

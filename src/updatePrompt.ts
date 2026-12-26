@@ -35,6 +35,10 @@ export interface UpdatePromptState {
   progress: number
   received: number
   total: number
+  /** 清单里给出的安装包字节数（下载前即可用于校验） */
+  expectedSize: number
+  /** 清单里给出的安装包 SHA-256（下载完成后由原生校验） */
+  sha256: string
   /** 实时下载速度（字节/秒） */
   speed: number
 }
@@ -53,6 +57,8 @@ export const updatePrompt = reactive<UpdatePromptState>({
   progress: 0,
   received: 0,
   total: 0,
+  expectedSize: 0,
+  sha256: '',
   speed: 0
 })
 
@@ -196,6 +202,8 @@ export function openUpdatePrompt(r: ReleaseInfo): void {
     progress: 0,
     received: 0,
     total: 0,
+    expectedSize: Number(r.size || 0),
+    sha256: String(r.sha256 || ''),
     speed: 0
   })
 }
@@ -233,7 +241,9 @@ export async function startUpdate(): Promise<void> {
     await AppUpdate.startDownload({
       url: updatePrompt.apkUrl,
       name: apkName(updatePrompt.version),
-      version: updatePrompt.version
+      version: updatePrompt.version,
+      sha256: updatePrompt.sha256,
+      size: updatePrompt.expectedSize
     })
   } catch (e: any) {
     updatePrompt.phase = updatePrompt.progress > 0 ? 'paused' : 'error'
@@ -268,11 +278,17 @@ export async function installUpdate(): Promise<void> {
     await AppUpdate.installDownloaded()
     updatePrompt.open = false
   } catch (e: any) {
-    await showAlert({
-      title: '安装更新',
-      message: e?.message || '打开安装器失败，请重试',
-      icon: 'warning'
-    })
+    const msg = e?.message || '打开安装器失败，请重试'
+    // 校验失败（损坏包已删）时回到可重试下载的状态；权限未开则保留 done 等用户授权回来再点安装
+    if (/校验失败|还没有下载完成的更新包/.test(msg)) {
+      updatePrompt.phase = 'error'
+      updatePrompt.error = msg
+      updatePrompt.progress = 0
+      updatePrompt.received = 0
+      updatePrompt.total = 0
+      updatePrompt.speed = 0
+    }
+    await showAlert({ title: '安装更新', message: msg, icon: 'warning' })
   }
 }
 

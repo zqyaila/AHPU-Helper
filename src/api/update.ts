@@ -30,6 +30,8 @@ export interface ReleaseInfo {
   publishedAt: string
   /** 字节数 */
   size: number
+  /** 安装包 SHA-256（下载后原生校验，防篡改/损坏） */
+  sha256: string
 }
 
 async function fetchJson(url: string, timeoutMs = 8000): Promise<any | null> {
@@ -74,7 +76,8 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
       apkUrl,
       pageUrl: '',
       publishedAt: String(d.publishedAt || ''),
-      size: Number(d.size || 0)
+      size: Number(d.size || 0),
+      sha256: String(d.sha256 || '').trim().toLowerCase()
     }
   }
   return null

@@ -28,6 +28,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -35,7 +36,9 @@ import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 「检查更新」相关原生能力：
@@ -117,6 +120,10 @@ public class AppUpdatePlugin extends Plugin {
         final String name = cleanName(call.getString("name", "update.apk"));
         String ver = call.getString("version", "");
         final String version = ver == null ? "" : ver;
+        String shaRaw = call.getString("sha256", "");
+        final String sha256 = shaRaw == null ? "" : shaRaw.trim().toLowerCase(Locale.US);
+        Object sizeObj = call.getData().opt("size");
+        final long expectedSize = sizeObj instanceof Number ? ((Number) sizeObj).longValue() : 0L;
         final Context ctx = getContext().getApplicationContext();
 
         // Android 8+ 需要用户允许「安装未知应用」，没允许时先带到系统开关页
@@ -156,6 +163,8 @@ public class AppUpdatePlugin extends Plugin {
             t.apk = new File(t.dir, name);
             t.meta = new File(t.dir, META_FILE);
             t.conns = new HttpURLConnection[0];
+            t.sha256 = sha256;
+            t.expectedSize = expectedSize;
 
             // 尝试读取上次未完成的分块状态（断点续传）
             if (meta != null && meta.optBoolean("chunked", false)
@@ -186,6 +195,9 @@ public class AppUpdatePlugin extends Plugin {
                             t.cDone = null;
                             t.total = 0;
                             t.chunked = false;
+                        } else {
+                            if (t.sha256.isEmpty()) t.sha256 = meta.optString("sha256", "");
+                            if (t.expectedSize <= 0) t.expectedSize = meta.optLong("expectedSize", 0);
                         }
                     } else {
                         t.cStart = null;
@@ -240,6 +252,24 @@ public class AppUpdatePlugin extends Plugin {
         if (apk == null || !apk.exists() || apk.length() <= 0) {
             call.reject("还没有下载完成的更新包，请先更新");
             return;
+        }
+        JSONObject m = readMeta(ctx);
+        if (m != null) {
+            boolean ok = true;
+            try {
+                long exp = m.optLong("expectedSize", 0);
+                if (exp > 0 && apk.length() != exp) ok = false;
+                String sha = m.optString("sha256", "");
+                if (ok && !sha.isEmpty() && !sha.equalsIgnoreCase(sha256Of(apk))) ok = false;
+            } catch (Exception e) {
+                ok = false;
+            }
+            if (!ok) {
+                try { apk.delete(); } catch (Exception ignored) {}
+                try { new File(updatesDir(ctx), META_FILE).delete(); } catch (Exception ignored) {}
+                call.reject("安装包校验失败，已删除损坏文件，请重新更新");
+                return;
+            }
         }
         MAIN.post(() -> {
             try {
@@ -300,6 +330,8 @@ public class AppUpdatePlugin extends Plugin {
         File dir, part, apk, meta;
         long total;
         String etag = "";
+        String sha256 = "";
+        long expectedSize = 0;
         String serverEtag = "";
         long serverTotal;
         boolean rangeOk;
@@ -464,6 +496,10 @@ public class AppUpdatePlugin extends Plugin {
             emitState(t, "downloading", sumDone(t), "");
             probe(t);
             if (t.pause) { handlePaused(t, 0); return; }
+            if (t.expectedSize > 0 && t.serverTotal != t.expectedSize) {
+                corruptFail(t, "更新包大小与清单不一致，请稍后重试");
+                return;
+            }
             boolean resumed = t.chunked && validChunks(t)
                     && t.total == t.serverTotal
                     && (t.etag.isEmpty() || t.serverEtag.isEmpty() || t.etag.equals(t.serverEtag));
@@ -537,12 +573,54 @@ public class AppUpdatePlugin extends Plugin {
             return;
         }
         try {
+            if (t.expectedSize > 0 && t.part.length() != t.expectedSize) {
+                corruptFail(t, "更新包大小校验失败，已删除损坏文件，请重试");
+                return;
+            }
+            if (!t.sha256.isEmpty()) {
+                String actual = sha256Of(t.part);
+                if (!t.sha256.equalsIgnoreCase(actual)) {
+                    corruptFail(t, "更新包校验失败（SHA-256 不匹配），已删除损坏文件，请重试");
+                    return;
+                }
+            }
             if (t.apk.exists()) t.apk.delete();
             if (!t.part.renameTo(t.apk)) throw new IOException("保存安装包失败");
             t.total = rec;
             onDone(t);
         } catch (Exception e) {
             fail(t, e.getMessage() == null ? "保存安装包失败" : e.getMessage(), rec);
+        }
+    }
+
+    /** 校验失败：删除损坏的下载文件与断点，强制下次重新下载 */
+    private static void corruptFail(DownloadTask t, String msg) {
+        try { if (t.part.exists()) t.part.delete(); } catch (Exception ignored) {}
+        try { if (t.apk.exists()) t.apk.delete(); } catch (Exception ignored) {}
+        try { if (t.meta.exists()) t.meta.delete(); } catch (Exception ignored) {}
+        state = "error";
+        error = msg;
+        t.speed = 0;
+        emitState(t, "error", 0, msg);
+        cancelNotification(t.ctx);
+    }
+
+    private static String sha256Of(File f) throws IOException {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            try (InputStream in = new BufferedInputStream(new FileInputStream(f), 64 * 1024)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            }
+            byte[] out = md.digest();
+            StringBuilder sb = new StringBuilder(out.length * 2);
+            for (byte b : out) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+            return sb.toString();
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("校验安装包失败：" + e.getMessage());
         }
     }
 
@@ -665,6 +743,8 @@ public class AppUpdatePlugin extends Plugin {
             o.put("version", t.version);
             o.put("total", t.total);
             o.put("etag", t.etag);
+            o.put("sha256", t.sha256);
+            o.put("expectedSize", t.expectedSize);
             o.put("chunked", t.chunked);
             o.put("count", t.count);
             o.put("state", st);

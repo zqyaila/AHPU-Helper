@@ -2,15 +2,26 @@ package cn.ahpu.erke;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
 
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 /**
  * 本机保存的学校认证（CAS）学工号与密码。
@@ -34,8 +45,78 @@ final class Creds {
     private static final String P_AUTO_FAIL = "afail_";
     /** 自动登录失败后的冷却：这段时间内只预填学号，不再自动提交 */
     private static final long AUTO_COOLDOWN_MS = 5 * 60_000L;
+    /** Android Keystore 里的 AES 密钥别名（密码加密存储，不再明文落盘） */
+    private static final String KEY_ALIAS = "erke_creds_aes_v1";
+    private static final int V_ENC = 2;
+    private static volatile boolean migrated = false;
 
     private Creds() {}
+
+    /* ---------------- 密码加密（Android Keystore AES/GCM） ---------------- */
+
+    private static SecretKey aesKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(KEY_ALIAS)) return (SecretKey) ks.getKey(KEY_ALIAS, null);
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        kg.init(new KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        return kg.generateKey();
+    }
+
+    /** 返回 "base64(iv):base64(密文)"；失败抛异常（调用方不会退化成明文保存） */
+    private static String encryptPwd(String pwd) throws Exception {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, aesKey());
+        byte[] iv = c.getIV();
+        byte[] ct = c.doFinal(pwd.getBytes(StandardCharsets.UTF_8));
+        return Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+    }
+
+    private static String decryptPwd(String enc) throws Exception {
+        int split = enc == null ? -1 : enc.indexOf(':');
+        if (split <= 0 || split >= enc.length() - 1) throw new Exception("bad cipher");
+        byte[] iv = Base64.decode(enc.substring(0, split), Base64.NO_WRAP);
+        byte[] ct = Base64.decode(enc.substring(split + 1), Base64.NO_WRAP);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE, aesKey(), new GCMParameterSpec(128, iv));
+        return new String(c.doFinal(ct), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 把旧版明文存的密码（JSON 里的 "p" 字段）就地迁移成 Keystore 加密的 "e"。
+     * 每个进程只尝试一次；低版本没有 Keystore AES 时直接删掉明文密码，宁可让用户重输。
+     */
+    static void migrateLegacy(Context c) {
+        if (migrated) return;
+        migrated = true;
+        try {
+            SharedPreferences sp = sp(c);
+            SharedPreferences.Editor ed = null;
+            for (Map.Entry<String, ?> en : sp.getAll().entrySet()) {
+                String key = en.getKey();
+                if (!key.startsWith("u_") || !(en.getValue() instanceof String)) continue;
+                try {
+                    JSONObject o = new JSONObject((String) en.getValue());
+                    String plain = o.optString("p", "");
+                    if (plain.isEmpty()) continue;
+                    if (ed == null) ed = sp.edit();
+                    o.remove("p");
+                    o.put("v", V_ENC);
+                    if (Build.VERSION.SDK_INT >= 23) {
+                        try { o.put("e", encryptPwd(plain)); } catch (Exception e) { o.remove("e"); }
+                    }
+                    ed.putString(key, o.toString());
+                } catch (Exception ignored) {
+                }
+            }
+            if (ed != null) ed.apply();
+        } catch (Exception ignored) {
+        }
+    }
 
     static SharedPreferences sp(Context c) {
         return c.getSharedPreferences(SP, Context.MODE_PRIVATE);
@@ -97,8 +178,12 @@ final class Creds {
         try {
             JSONObject o = new JSONObject();
             o.put("u", u);
-            o.put("p", pwd);
             o.put("at", System.currentTimeMillis());
+            o.put("v", V_ENC);
+            if (Build.VERSION.SDK_INT >= 23) {
+                // 只保存 Keystore 加密后的密文 "e"；加密失败就不存密码（绝不退回明文）
+                o.put("e", encryptPwd(pwd));
+            }
             sp(c).edit()
                 .putString("u_" + u, o.toString())
                 .putString(K_LAST, u)
@@ -121,12 +206,14 @@ final class Creds {
     /** 取某个 uid 对应的学工号与密码，返回 {user, pwd} 或 null */
     static String[] forUid(Context c, String uid) {
         if (uid == null || uid.isEmpty()) return null;
+        migrateLegacy(c);
         String user = sp(c).getString("uid_" + uid, "");
         return user.isEmpty() ? null : forUser(c, user);
     }
 
     static String[] forUser(Context c, String user) {
         if (user == null) return null;
+        migrateLegacy(c);
         String u = user.trim();
         if (u.isEmpty()) return null;
         String raw = sp(c).getString("u_" + u, "");
@@ -134,7 +221,27 @@ final class Creds {
         try {
             JSONObject o = new JSONObject(raw);
             String name = o.optString("u", u);
-            String pwd = o.optString("p", "");
+            String pwd;
+            String enc = o.optString("e", "");
+            if (!enc.isEmpty() || o.optInt("v", 0) >= V_ENC) {
+                if (Build.VERSION.SDK_INT < 23 || enc.isEmpty()) return null;
+                try {
+                    pwd = decryptPwd(enc);
+                } catch (Exception e) {
+                    return null; // 密钥失效/密文损坏：让用户重新输入，不崩也不回退明文
+                }
+            } else {
+                pwd = o.optString("p", "");
+                if (!pwd.isEmpty() && Build.VERSION.SDK_INT >= 23) {
+                    try {
+                        o.remove("p");
+                        o.put("e", encryptPwd(pwd));
+                        o.put("v", V_ENC);
+                        sp(c).edit().putString("u_" + u, o.toString()).apply();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
             if (name.isEmpty() || pwd.isEmpty()) return null;
             return new String[]{name, pwd};
         } catch (Exception e) {
@@ -187,6 +294,7 @@ final class Creds {
 
     /** 列出已保存的学工号（不含密码），按最近一次使用排序 */
     static List<Entry> list(Context c) {
+        migrateLegacy(c);
         List<Entry> out = new ArrayList<>();
         try {
             SharedPreferences sp = sp(c);
@@ -202,7 +310,8 @@ final class Creds {
                 try {
                     JSONObject o = new JSONObject((String) e.getValue());
                     String user = o.optString("u", "");
-                    if (user.isEmpty() || o.optString("p", "").isEmpty()) continue;
+                    boolean hasSecret = !o.optString("e", "").isEmpty() || !o.optString("p", "").isEmpty();
+                    if (user.isEmpty() || !hasSecret) continue;
                     String uid = uidOfUser.containsKey(user) ? uidOfUser.get(user) : "";
                     out.add(new Entry(user, uid == null ? "" : uid, o.optLong("at", 0)));
                 } catch (Exception ignored) {

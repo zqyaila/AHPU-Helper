@@ -12,6 +12,7 @@ import { showConfirm } from '@/core/ui/dialog'
 import { checkUpdate, updatePrompt } from '@/updatePrompt'
 
 import pkg from '../../package.json'
+import { clearAllCampus } from '@/store/campus'
 
 const router = useRouter()
 const APP_VERSION = pkg.version
@@ -97,6 +98,8 @@ async function logout() {
   if (acc) {
     for (const f of allFavorites(acc.id)) cancelNativeSchedule(f.acid, acc.id)
   }
+  // 清掉所有账号的教务/请假凭据与课表、宿舍定位等缓存，避免退出后仍留在本机
+  clearAllCampus()
   localStorage.removeItem('erke.current.v1')
   location.reload()
 }
