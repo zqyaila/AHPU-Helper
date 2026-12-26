@@ -14,7 +14,7 @@ import { startForegroundWatch } from '@/newPush'
 import { lastCrash } from '@/keepalive'
 import { isLoggedIn, currentAccount, enforceSingleAccount } from '@/store/account'
 import { readCreds, forgetCred } from '@/loginCreds'
-import { LAST_ROUTE_KEY } from '@/router'
+import { LAST_ROUTE_KEY, navTransition } from '@/router'
 import { firstTabPath } from '@/store/tabOrder'
 import { canGoBack, isTopLevel } from '@/nav'
 
@@ -162,8 +162,8 @@ onMounted(async () => {
 <template>
   <div class="app-root">
     <router-view v-slot="{ Component }">
-      <transition name="fade" mode="out-in">
-        <component :is="Component" />
+      <transition :name="navTransition">
+        <component :is="Component" :key="route.path" />
       </transition>
     </router-view>
     <TabBar v-if="route.meta.tab" :active="String(route.meta.tab)" />
@@ -187,6 +187,62 @@ onMounted(async () => {
   max-width: var(--page-max-w, 640px);
   margin: 0 auto;
   background: var(--md-surface-1);
+}
+
+/* 页面切换动效：前进（进入下一级）从右侧滑入，返回反向；两者同时播放避免等待 */
+.nav-forward-enter-active,
+.nav-back-enter-active {
+  background: var(--md-surface-1);
+  transition:
+    transform var(--motion-base) var(--ease-standard),
+    opacity var(--motion-base) var(--ease-standard);
+  will-change: transform, opacity;
+}
+.nav-forward-leave-active,
+.nav-back-leave-active {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  background: var(--md-surface-1);
+  pointer-events: none;
+  transition:
+    transform var(--motion-leave) var(--ease-standard),
+    opacity var(--motion-leave) var(--ease-standard);
+  will-change: transform, opacity;
+}
+.nav-forward-enter-from {
+  transform: translateX(24px);
+  opacity: 0.4;
+}
+.nav-forward-leave-to {
+  transform: translateX(-14px);
+  opacity: 0;
+}
+.nav-back-enter-from {
+  transform: translateX(-24px);
+  opacity: 0.4;
+}
+.nav-back-leave-to {
+  transform: translateX(14px);
+  opacity: 0;
+}
+
+/* 底栏栏目切换/替换：旧页立即让位，新页只做 0.12s 淡入 */
+.nav-fade-enter-active {
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+.nav-fade-leave-active {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+.nav-fade-enter-from {
+  opacity: 0;
 }
 
 .revive-tip {

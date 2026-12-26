@@ -108,14 +108,6 @@ const entries = computed(() => {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
-.spin {
-  animation: spin 0.9s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .sem {
   display:flex;align-items:center;justify-content:space-between;gap:12px;
   padding:22px 18px;border-radius:var(--radius-lg);margin-bottom:16px;

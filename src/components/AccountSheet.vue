@@ -82,9 +82,11 @@ onBeforeUnmount(() => {
 
 <template>
   <teleport to="body">
-    <div v-if="open" class="mask" @click="close" @touchmove.prevent />
+    <transition name="as-mask">
+      <div v-if="open" class="mask" @click="close" @touchmove.prevent />
+    </transition>
 
-    <transition name="drop">
+    <transition name="as-drop">
       <div
         v-if="open"
         class="drop"
@@ -135,7 +137,14 @@ onBeforeUnmount(() => {
   inset: 0;
   z-index: 200;
   background: rgba(0, 0, 0, 0.06);
-  animation: fade 0.14s ease;
+}
+.as-mask-enter-active,
+.as-mask-leave-active {
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+.as-mask-enter-from,
+.as-mask-leave-to {
+  opacity: 0;
 }
 
 .drop {
@@ -148,20 +157,19 @@ onBeforeUnmount(() => {
   border: 1px solid var(--md-outline);
   box-shadow: var(--shadow-3);
   transform-origin: top right;
-  animation: drop-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    transform var(--motion-base) var(--ease-emphasized),
+    opacity var(--motion-fast) var(--ease-standard);
 }
 
-@keyframes fade {
-  from {
-    opacity: 0;
-  }
+/* 关闭也要有动画：更快地缩回并淡出 */
+.as-drop-enter-from,
+.as-drop-leave-to {
+  opacity: 0;
+  transform: scale(0.86) translateY(-10px);
 }
-
-@keyframes drop-in {
-  from {
-    opacity: 0;
-    transform: scale(0.86) translateY(-10px);
-  }
+.as-drop-leave-active {
+  transition-duration: var(--motion-leave);
 }
 
 .cur {

@@ -63,10 +63,8 @@ const ICONS: Record<DialogIcon, string> = {
   align-items: center;
   justify-content: center;
   padding: 26px 22px calc(var(--safe-bottom, 0px) + 26px);
-  background: color-mix(in srgb, var(--md-on-surface) 36%, transparent);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-  transition: opacity 0.2s ease;
+  background: color-mix(in srgb, var(--md-on-surface) 42%, transparent);
+  transition: opacity var(--motion-base) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
 }
 

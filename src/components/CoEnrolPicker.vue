@@ -126,7 +126,7 @@ function onSwitch(e: Event) {
   inset: 0;
   background: var(--md-surface-3);
   border-radius: var(--radius-full);
-  transition: 0.2s;
+  transition: background-color 0.2s var(--ease-standard);
   cursor: pointer;
 }
 
@@ -139,7 +139,7 @@ function onSwitch(e: Event) {
   top: 3px;
   background: #fff;
   border-radius: 50%;
-  transition: 0.2s;
+  transition: transform 0.2s var(--ease-standard);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 

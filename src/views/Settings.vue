@@ -1187,7 +1187,10 @@ async function doReset() {
   font-size: 12.5px;
   font-weight: 600;
   border: 1px solid transparent;
-  transition: all 0.15s;
+  transition:
+    background-color 0.15s var(--ease-standard),
+    color 0.15s var(--ease-standard),
+    border-color 0.15s var(--ease-standard);
 }
 
 .chip-opt.on {
@@ -1429,7 +1432,7 @@ async function doReset() {
   inset: 0;
   background: var(--md-surface-3);
   border-radius: var(--radius-full);
-  transition: 0.2s;
+  transition: background-color 0.2s var(--ease-standard);
   cursor: pointer;
 }
 
@@ -1442,7 +1445,7 @@ async function doReset() {
   top: 3px;
   background: #fff;
   border-radius: 50%;
-  transition: 0.2s;
+  transition: transform 0.2s var(--ease-standard);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 

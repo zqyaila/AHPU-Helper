@@ -352,7 +352,10 @@ onMounted(load)
   font-size: 12.5px;
   font-weight: 600;
   border: 1px solid transparent;
-  transition: all 0.15s;
+  transition:
+    background-color 0.15s var(--ease-standard),
+    color 0.15s var(--ease-standard),
+    border-color 0.15s var(--ease-standard);
 }
 
 .tag.on {
@@ -402,8 +405,7 @@ textarea:focus {
   width: 100%;
   max-width: 640px;
   padding: 10px 14px calc(10px + var(--safe-bottom));
-  background: color-mix(in srgb, var(--md-surface) 92%, transparent);
-  backdrop-filter: blur(16px);
+  background: var(--md-surface);
   border-top: 1px solid var(--md-outline);
 }
 

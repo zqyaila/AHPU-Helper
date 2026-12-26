@@ -127,7 +127,7 @@ const tip = computed(() => {
                 <span>正在下载更新</span>
               </div>
               <div class="upd-bar">
-                <i :style="{ width: pct + '%' }" />
+                <i :style="{ transform: `scaleX(${pct / 100})` }" />
               </div>
               <p class="upd-detail">{{ detail }}</p>
             </div>
@@ -175,10 +175,8 @@ const tip = computed(() => {
   align-items: center;
   justify-content: center;
   padding: 22px 20px calc(var(--safe-bottom, 0px) + 22px);
-  background: color-mix(in srgb, var(--md-on-surface) 36%, transparent);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-  transition: opacity 0.2s ease;
+  background: color-mix(in srgb, var(--md-on-surface) 42%, transparent);
+  transition: opacity var(--motion-base) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -353,7 +351,8 @@ const tip = computed(() => {
   height: 100%;
   border-radius: 999px;
   background: var(--md-primary);
-  transition: width 0.18s linear;
+  transform-origin: left center;
+  transition: transform 0.18s linear;
 }
 
 .upd-detail {
@@ -373,12 +372,7 @@ const tip = computed(() => {
   border-radius: 50%;
   border: 2px solid color-mix(in srgb, var(--md-primary) 30%, transparent);
   border-top-color: var(--md-primary);
-  animation: upd-spin 0.8s linear infinite;
-}
-@keyframes upd-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  animation: spin 0.8s linear infinite;
 }
 
 .upd-err {

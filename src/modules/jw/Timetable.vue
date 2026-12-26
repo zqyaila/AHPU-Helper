@@ -5,6 +5,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { goBack } from '@/nav'
+import BottomSheet from '@/components/BottomSheet.vue'
 import { ensureJw } from '@/core/auth/tickets'
 import { blocksOf, getSemesterTable, unitTime, type HomeInfo, type XTable, type XCourse } from './cache'
 
@@ -288,8 +289,7 @@ onMounted(() => load())
     </section>
 
     <!-- 课程详情浮层 -->
-    <div v-if="active" class="mask" @click.self="active = null">
-      <div class="sheet">
+    <BottomSheet :open="!!active" label="课程详情" @close="active = null">
         <div class="sh-h">
           <b>{{ active.name }}</b>
           <button class="close" aria-label="关闭" @click="active = null">×</button>
@@ -304,8 +304,7 @@ onMounted(() => load())
         <div v-for="(s, i) in activeSlots" :key="i" class="slot">{{ s }}</div>
         <div class="sh-sec">上课周次</div>
         <div class="slot">{{ active.weeksText || compressWeeks(active.weeks) + '周' }}（共 {{ active.weeks.length }} 周）</div>
-      </div>
-    </div>
+    </BottomSheet>
   </div>
 </template>
 
@@ -353,14 +352,6 @@ onMounted(() => load())
 }
 .reload:disabled {
   opacity: 0.5;
-}
-.spin {
-  animation: spin 0.9s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 .sub {
   display: flex;
@@ -593,24 +584,6 @@ onMounted(() => load())
 .cl-w small {
   font-size: 10.5px;
   color: var(--md-on-surface-3);
-}
-.mask {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  background: rgba(0, 0, 0, 0.32);
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-.sheet {
-  width: 100%;
-  max-width: var(--page-max-w, 640px);
-  background: var(--md-surface);
-  border-radius: 14px 14px 0 0;
-  padding: 16px 20px calc(22px + var(--safe-bottom));
-  max-height: 72vh;
-  overflow-y: auto;
 }
 .sh-h {
   display: flex;

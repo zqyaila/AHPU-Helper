@@ -22,6 +22,7 @@ import {
 } from '@/store/favorite'
 import { activePartners, coEnrolActivity, summarizeCoResults } from '@/store/coEnrol'
 import CoEnrolPicker from '@/components/CoEnrolPicker.vue'
+import BottomSheet from '@/components/BottomSheet.vue'
 import { renderQr } from '@/qr'
 import { multiUser } from '@/env'
 import { Capacitor, registerPlugin } from '@capacitor/core'
@@ -674,8 +675,7 @@ onMounted(load)
     </template>
 
     <!-- 提醒设置面板 -->
-    <div v-if="showRemind" class="sheet-mask" @click.self="showRemind = false">
-      <div class="sheet">
+    <BottomSheet :open="showRemind" label="提醒设置" @close="showRemind = false">
         <div class="sheet-hd">
           <h3>提醒设置</h3>
           <button class="sheet-x" @click="showRemind = false">✕</button>
@@ -710,12 +710,10 @@ onMounted(load)
           <button class="btn btn-ghost" @click="removeRemind">取消提醒</button>
           <button class="btn" @click="saveRemind">保存</button>
         </div>
-      </div>
-    </div>
+    </BottomSheet>
 
     <!-- 签到二维码 -->
-    <div v-if="showQr" class="sheet-mask" @click.self="showQr = false">
-      <div class="sheet">
+    <BottomSheet :open="showQr" label="签到二维码" @close="showQr = false">
         <div class="sheet-hd">
           <h3>签到二维码</h3>
           <button class="sheet-x" @click="showQr = false">✕</button>
@@ -738,8 +736,7 @@ onMounted(load)
           <button class="btn btn-ghost" @click="dropCode">清除记录</button>
           <button class="btn" @click="showQr = false">关闭</button>
         </div>
-      </div>
-    </div>
+    </BottomSheet>
 
     <transition name="fade">
       <div v-if="toast" class="toast">{{ toast }}</div>
@@ -774,7 +771,6 @@ onMounted(load)
   align-items: center;
   justify-content: center;
   box-shadow: var(--shadow-1);
-  backdrop-filter: blur(10px);
 }
 
 .circle-btn.on {
@@ -1216,8 +1212,7 @@ onMounted(load)
   align-items: center;
   gap: 12px;
   padding: 10px 14px calc(10px + var(--safe-bottom));
-  background: color-mix(in srgb, var(--md-surface) 92%, transparent);
-  backdrop-filter: blur(16px);
+  background: var(--md-surface);
   border-top: 1px solid var(--md-outline);
   z-index: 20;
 }
@@ -1281,33 +1276,6 @@ onMounted(load)
 .t2 {
   height: 16px;
   width: 50%;
-}
-
-/* 底部弹层 */
-.sheet-mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.4);
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  z-index: 100;
-}
-
-.sheet {
-  width: 100%;
-  max-width: 640px;
-  background: var(--md-surface);
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  padding: 18px 18px calc(18px + var(--safe-bottom));
-  animation: up 0.22s ease;
-}
-
-@keyframes up {
-  from {
-    transform: translateY(40px);
-    opacity: 0.6;
-  }
 }
 
 .sheet-hd {

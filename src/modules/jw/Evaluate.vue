@@ -132,14 +132,6 @@ onMounted(() => load())
 .reload:disabled {
   opacity: 0.5;
 }
-.spin {
-  animation: spin 0.9s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .wrap {
   padding: 0 20px calc(28px + var(--safe-bottom));
 }

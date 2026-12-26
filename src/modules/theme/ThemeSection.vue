@@ -356,7 +356,10 @@ async function del(p: ThemeSummary) {
   font-size: 12.5px;
   font-weight: 600;
   border: 1px solid transparent;
-  transition: all 0.15s;
+  transition:
+    background-color 0.15s var(--ease-standard),
+    color 0.15s var(--ease-standard),
+    border-color 0.15s var(--ease-standard);
 }
 .chip-opt.on {
   background: var(--md-primary-container);

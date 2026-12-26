@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { goBack } from '@/nav'
+import BottomSheet from '@/components/BottomSheet.vue'
 import { getMyPendingEval, getMyActivities, getGradeList, getMem, getPjTags, submitEvaluate, fmtTime, parseTime } from '@/api'
 
 const router = useRouter()
@@ -378,8 +379,7 @@ onMounted(() => load(tab.value))
     </div>
 
     <!-- 一键评价 -->
-    <div v-if="showBatch" class="mask" @click.self="!batchRunning && (showBatch = false)">
-      <div class="sheet">
+    <BottomSheet :open="showBatch" label="一键评价" :close-on-mask="!batchRunning" @close="showBatch = false">
         <div class="sheet-hd">
           <h3>一键评价</h3>
           <button class="x" :disabled="batchRunning" @click="showBatch = false">✕</button>
@@ -428,7 +428,7 @@ onMounted(() => load(tab.value))
         <template v-else-if="batchRunning">
           <p class="sheet-desc">正在提交，请勿关闭…</p>
           <div class="pbar">
-            <div class="pbar-fill" :style="{ width: (progress.done / Math.max(1, progress.total)) * 100 + '%' }" />
+            <div class="pbar-fill" :style="{ transform: `scaleX(${progress.done / Math.max(1, progress.total)})` }" />
           </div>
           <p class="pnum">{{ progress.done }} / {{ progress.total }}</p>
         </template>
@@ -447,8 +447,7 @@ onMounted(() => load(tab.value))
           </div>
           <button class="btn" style="width: 100%; margin-top: 12px" @click="showBatch = false">完成</button>
         </template>
-      </div>
-    </div>
+    </BottomSheet>
   </div>
 </template>
 
@@ -497,7 +496,10 @@ onMounted(() => load(tab.value))
   font-size: 13px;
   font-weight: 600;
   color: var(--md-on-surface-2);
-  transition: all 0.18s;
+  transition:
+    background-color 0.18s var(--ease-standard),
+    color 0.18s var(--ease-standard),
+    box-shadow 0.18s var(--ease-standard);
 }
 
 .seg-item.on {
@@ -556,35 +558,6 @@ onMounted(() => load(tab.value))
   color: #fff;
   font-size: 11.5px;
   font-weight: 700;
-}
-
-/* 弹层 */
-.mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.45);
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  z-index: 100;
-}
-
-.sheet {
-  width: 100%;
-  max-width: 640px;
-  max-height: 82vh;
-  overflow-y: auto;
-  background: var(--md-surface);
-  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  padding: 18px 18px calc(18px + var(--safe-bottom));
-  animation: up 0.22s ease;
-}
-
-@keyframes up {
-  from {
-    transform: translateY(40px);
-    opacity: 0.7;
-  }
 }
 
 .sheet-hd {
@@ -703,7 +676,8 @@ onMounted(() => load(tab.value))
   height: 100%;
   background: var(--md-primary);
   border-radius: var(--radius-full);
-  transition: width 0.25s ease;
+  transform-origin: left center;
+  transition: transform 0.25s var(--ease-standard);
 }
 
 .pnum {

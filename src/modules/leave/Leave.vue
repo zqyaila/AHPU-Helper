@@ -29,6 +29,7 @@ import {
 } from './api'
 import { withLeave } from '@/core/auth/tickets'
 import { goBack } from '@/nav'
+import BottomSheet from '@/components/BottomSheet.vue'
 import { showConfirm } from '@/core/ui/dialog'
 import { deviceId } from '@/store/campus'
 import { currentUid } from '@/store/account'
@@ -475,8 +476,7 @@ onMounted(() => {
     </div>
 
     <!-- 详情 -->
-    <div v-if="detailOpen" class="mask" @click.self="closeDetail">
-      <div class="sheet">
+    <BottomSheet :open="detailOpen" label="请假详情" @close="closeDetail">
         <div class="grab"></div>
         <div class="sh-top">
           <h3>{{ detail?.typeName || '请假详情' }}</h3>
@@ -526,8 +526,7 @@ onMounted(() => {
             </template>
           </template>
         </div>
-      </div>
-    </div>
+    </BottomSheet>
 
     <!-- 销假 -->
     <div v-if="reportOpen" class="rpt-mask" @click.self="reportOpen = false">
@@ -1004,23 +1003,6 @@ onMounted(() => {
   color: var(--md-on-surface-3);
   margin: 8px 0 2px;
 }
-.mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.45);
-  display: flex;
-  align-items: flex-end;
-  /* 底栏是 50，弹层必须盖过它，否则最后一两行会被挡住 */
-  z-index: 70;
-}
-.sheet {
-  width: 100%;
-  max-height: 78vh;
-  background: var(--md-surface);
-  border-radius: 20px 20px 0 0;
-  padding: 6px 16px calc(16px + var(--safe-bottom));
-  overflow: auto;
-}
 .grab {
   width: 36px;
   height: 4px;
@@ -1247,7 +1229,6 @@ onMounted(() => {
   border-radius: 2px;
   width: 3px;
 }
-.lv .sheet,
 .lv .rpt {
   border-radius: 14px 14px 0 0;
 }

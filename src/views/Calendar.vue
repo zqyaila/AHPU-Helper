@@ -316,7 +316,10 @@ onMounted(load)
   font-size: 13px;
   font-weight: 600;
   color: var(--md-on-surface-2);
-  transition: all 0.18s;
+  transition:
+    background-color 0.18s var(--ease-standard),
+    color 0.18s var(--ease-standard),
+    box-shadow 0.18s var(--ease-standard);
 }
 
 .seg-item.on {

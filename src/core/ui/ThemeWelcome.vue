@@ -125,9 +125,7 @@ function useDefault() {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: color-mix(in srgb, var(--md-on-surface) 32%, transparent);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--md-on-surface) 40%, transparent);
   animation: tw-in 0.2s ease-out;
 }
 @keyframes tw-in {

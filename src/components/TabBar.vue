@@ -70,24 +70,52 @@ function go(to: string) {
   justify-content: center;
   gap: 3px;
   color: var(--md-on-surface-3);
-  transition: color 0.15s ease;
+  transition: color var(--motion-fast) var(--ease-standard);
 }
 
 .tab.on {
   color: var(--md-primary);
 }
 
-.tab.on .ico {
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
-}
-
 .ico {
+  position: relative;
+  z-index: 0;
   display: flex;
   padding: 3px 15px;
   border-radius: var(--radius-full);
-  transition: background .18s;
   line-height: 0;
+  transition:
+    color var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-standard);
+}
+
+/* 选中胶囊：从中间横向展开（只动 transform，成本低） */
+.ico::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--radius-full);
+  background: var(--md-primary-container);
+  opacity: 0;
+  transform: scaleX(0.4);
+  transition:
+    transform var(--motion-base) var(--ease-emphasized),
+    opacity var(--motion-fast) var(--ease-standard);
+}
+
+.tab.on .ico {
+  color: var(--md-on-primary-container);
+}
+
+.tab.on .ico::before {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+.tab:active .ico,
+.tab.on:active .ico {
+  transform: scale(0.9);
 }
 
 .lbl {

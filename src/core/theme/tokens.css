@@ -59,6 +59,14 @@
 
   --tabbar-h: 62px;
   --page-max-w: 640px;
+
+  /* 动效节奏：统一时长与缓动，组件只引用这几个变量，主题包也可覆盖 */
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 280ms;
+  --motion-leave: 160ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.22, 1, 0.36, 1);
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
 }

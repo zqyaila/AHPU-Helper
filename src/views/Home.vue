@@ -264,6 +264,14 @@ const pullText = computed(() => {
 })
 let pullStartY = 0
 let pullTracking = false
+/** 阻尼后的跟手位移（px）：拖动时内容跟着手指上移，松手回弹 */
+const pullOffset = ref(0)
+const PULL_TRIGGER = 70
+let pullVibed = false
+
+const pullStyle = computed(() =>
+  pullOffset.value > 0 ? { transform: `translateY(${-pullOffset.value}px)` } : {}
+)
 
 function atPageBottom(): boolean {
   const doc = document.documentElement
@@ -275,6 +283,7 @@ function onPullStart(e: TouchEvent) {
   if (!e.touches || e.touches.length !== 1) return
   if (!atPageBottom()) return
   pullTracking = true
+  pullVibed = false
   pullStartY = e.touches[0].clientY
   if (pullState.value === 'done') pullState.value = ''
 }
@@ -282,8 +291,26 @@ function onPullStart(e: TouchEvent) {
 function onPullMove(e: TouchEvent) {
   if (!pullTracking || !e.touches || !e.touches.length) return
   const dy = pullStartY - e.touches[0].clientY
+  if (dy > 0 && atPageBottom()) {
+    // 阻尼：越拉越沉，最多上移 96px
+    pullOffset.value = Math.min(96, dy * 0.45)
+  } else if (dy < 4) {
+    pullOffset.value = 0
+  }
   if (dy > 10 && atPageBottom()) {
-    pullState.value = dy >= 70 ? 'ready' : 'pull'
+    if (dy >= PULL_TRIGGER) {
+      if (pullState.value !== 'ready' && !pullVibed) {
+        pullVibed = true
+        try {
+          navigator.vibrate?.(8)
+        } catch {
+          /* 不支持震动就算了 */
+        }
+      }
+      pullState.value = 'ready'
+    } else {
+      pullState.value = 'pull'
+    }
   } else if (dy < 4) {
     pullState.value = ''
   }
@@ -292,16 +319,20 @@ function onPullMove(e: TouchEvent) {
 function onPullEnd() {
   if (!pullTracking) return
   pullTracking = false
+  pullVibed = false
   if (pullState.value !== 'ready') {
+    pullOffset.value = 0
     if (pullState.value === 'pull') pullState.value = ''
     return
   }
+  pullOffset.value = 0
   void doPullRefresh()
 }
 
 async function doPullRefresh() {
   if (pullState.value === 'refreshing') return
   pullState.value = 'refreshing'
+  pullOffset.value = 0
   try {
     await refresh()
     pullState.value = 'done'
@@ -516,13 +547,6 @@ onMounted(async () => {
 
   await nextTick()
   if (!pageAlive) return
-  // 路由的 scrollBehavior 一般已经还原过位置；列表刚渲染完高度不够时会被截断，这里补一次
-  if (savedScroll.value > 0 && window.scrollY === 0) {
-    const y = savedScroll.value
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => window.scrollTo({ top: y, behavior: 'auto' }))
-    )
-  }
 })
 
 onBeforeUnmount(() => {
@@ -536,7 +560,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page home campus-page" @touchstart.passive="onPullStart" @touchmove.passive="onPullMove" @touchend.passive="onPullEnd" @touchcancel.passive="onPullEnd">
+  <div
+    class="page home campus-page"
+    :class="{ 'pull-snap': pullState !== 'pull' && pullState !== 'ready' }"
+    :style="pullStyle"
+    @touchstart.passive="onPullStart"
+    @touchmove.passive="onPullMove"
+    @touchend.passive="onPullEnd"
+    @touchcancel.passive="onPullEnd"
+  >
     <header class="hd campus-head">
       <h1>第二课堂</h1>
       <div class="hd-right">
@@ -682,13 +714,15 @@ onBeforeUnmount(() => {
     <div v-if="errorMsg && shown.length" class="sentinel" role="status">
       {{ errorMsg }} <button class="btn btn-tonal btn-sm" @click="more">重试</button>
     </div>
-    <!-- 上滑刷新提示 -->
-    <Transition name="pull-fade">
-      <div v-if="pullState" class="pull-tip" :class="pullState">
-        <span v-if="pullState === 'refreshing'" class="pull-spin" />
-        <span>{{ pullText }}</span>
-      </div>
-    </Transition>
+    <!-- 上滑刷新提示（teleport 到 body，避免被页面跟手位移的 transform 影响 fixed 定位） -->
+    <Teleport to="body">
+      <Transition name="pull-fade">
+        <div v-if="pullState" class="pull-tip" :class="pullState">
+          <span v-if="pullState === 'refreshing'" class="pull-spin" />
+          <span>{{ pullText }}</span>
+        </div>
+      </Transition>
+    </Teleport>
 
     <AccountSheet :open="sheetOpen" :anchor="avatarEl" @close="sheetOpen = false" />
   </div>
@@ -894,22 +928,20 @@ onBeforeUnmount(() => {
   background: var(--md-success, var(--md-primary));
   color: var(--md-on-primary);
 }
+.pull-snap {
+  transition: transform var(--motion-base) var(--ease-standard);
+}
 .pull-spin {
   width: 12px;
   height: 12px;
   border-radius: 50%;
   border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
   border-top-color: currentColor;
-  animation: pull-rotate 0.8s linear infinite;
-}
-@keyframes pull-rotate {
-  to {
-    transform: rotate(360deg);
-  }
+  animation: spin 0.8s linear infinite;
 }
 .pull-fade-enter-active,
 .pull-fade-leave-active {
-  transition: opacity 0.16s ease;
+  transition: opacity var(--motion-leave) var(--ease-standard);
 }
 .pull-fade-enter-from,
 .pull-fade-leave-to {

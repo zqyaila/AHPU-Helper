@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import { createRouter, createWebHashHistory, type RouteRecordRaw, type Router } from 'vue-router'
 import { Capacitor } from '@capacitor/core'
 import { isLoggedIn } from '@/store/account'
@@ -119,13 +120,44 @@ export function installModuleRoutes(r: Router): void {
   r.addRoute({ path: '/:pathMatch(.*)*', redirect: () => firstTabPath() })
 }
 
-router.afterEach((to) => {
+/**
+ * 路由切换动效：前进/返回按方向滑入滑出（新旧页面同时播放，不阻塞），
+ * 底栏栏目之间切换只做极短淡入。历史栈位置（history.state.position）变大是前进，变小是返回。
+ */
+export type NavTransition = 'nav-forward' | 'nav-back' | 'nav-fade'
+export const navTransition = ref<NavTransition>('nav-fade')
+let lastHistoryPos: number | null = null
+
+function readHistoryPos(): number | null {
+  try {
+    const st = window.history.state as { position?: unknown } | null
+    return st && typeof st.position === 'number' ? st.position : null
+  } catch {
+    return null
+  }
+}
+
+router.afterEach((to, from) => {
   // 登录页和首页不必记：恢复时回到这两处没有意义
   if (to.meta.public || to.path === '/home') {
     localStorage.removeItem(LAST_ROUTE_KEY)
-    return
+  } else {
+    localStorage.setItem(LAST_ROUTE_KEY, to.fullPath)
   }
-  localStorage.setItem(LAST_ROUTE_KEY, to.fullPath)
+
+  const pos = readHistoryPos()
+  if (to.path !== from.path) {
+    if (to.meta.tab && from.meta.tab) {
+      navTransition.value = 'nav-fade'
+    } else if (pos != null && lastHistoryPos != null && pos > lastHistoryPos) {
+      navTransition.value = 'nav-forward'
+    } else if (pos != null && lastHistoryPos != null && pos < lastHistoryPos) {
+      navTransition.value = 'nav-back'
+    } else {
+      navTransition.value = 'nav-fade'
+    }
+  }
+  if (pos != null) lastHistoryPos = pos
 })
 
 export default router
