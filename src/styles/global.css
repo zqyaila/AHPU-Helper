@@ -211,6 +211,11 @@ select {
   opacity: 0;
 }
 
+/* 上滑刷新：拖拽时跟手，松手后内容回弹 */
+.pull-snap {
+  transition: transform var(--motion-base) var(--ease-standard);
+}
+
 /* 通用旋转加载（图标旋转用 .spin，带边框的圆环用 .spinner） */
 @keyframes spin {
   to {

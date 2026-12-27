@@ -3,6 +3,8 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { goBack } from '@/nav'
 import BottomSheet from '@/components/BottomSheet.vue'
+import PullRefreshTip from '@/components/PullRefreshTip.vue'
+import { usePullRefresh } from '@/core/ui/pullRefresh'
 import { getMyPendingEval, getMyActivities, getGradeList, getMem, getPjTags, submitEvaluate, fmtTime, parseTime } from '@/api'
 
 const router = useRouter()
@@ -241,11 +243,29 @@ async function startBatch() {
   await load('pj', true)
 }
 
+const {
+  state: pullState,
+  text: pullText,
+  style: pullStyle,
+  snap: pullSnap,
+  onStart: onPullStart,
+  onMove: onPullMove,
+  onEnd: onPullEnd
+} = usePullRefresh(() => load(tab.value, true))
+
 onMounted(() => load(tab.value))
 </script>
 
 <template>
-  <div class="page-plain my">
+  <div
+    class="page-plain my"
+    :class="{ 'pull-snap': pullSnap }"
+    :style="pullStyle"
+    @touchstart.passive="onPullStart"
+    @touchmove.passive="onPullMove"
+    @touchend.passive="onPullEnd"
+    @touchcancel.passive="onPullEnd"
+  >
     <header class="hd">
       <button class="back" @click="goBack()">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5-7 7 7 7"/></svg>
@@ -448,6 +468,7 @@ onMounted(() => load(tab.value))
           <button class="btn" style="width: 100%; margin-top: 12px" @click="showBatch = false">完成</button>
         </template>
     </BottomSheet>
+    <PullRefreshTip :state="pullState" :text="pullText" />
   </div>
 </template>
 

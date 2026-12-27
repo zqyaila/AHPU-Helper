@@ -8,6 +8,8 @@ import WeekGrid from '@/features/agenda/WeekGrid.vue'
 import CampusScene from '@/components/CampusScene.vue'
 import ActivityCard from '@/components/ActivityCard.vue'
 import Glyph from '@/components/Glyph.vue'
+import PullRefreshTip from '@/components/PullRefreshTip.vue'
+import { usePullRefresh } from '@/core/ui/pullRefresh'
 
 const router = useRouter()
 const {
@@ -32,6 +34,25 @@ function step(n: number) {
   offset.value += n * (weekly.value ? 7 : 1)
 }
 let origin: Touch | undefined
+/** 上滑刷新：重新拉课表、个人活动、发现活动（周日还要重拉明日预告） */
+async function refreshAgenda() {
+  await Promise.allSettled([
+    Promise.resolve(loadWeek(true)),
+    Promise.resolve(loadMine()),
+    Promise.resolve(loadDiscover()),
+    ...(new Date().getDay() === 0 ? [Promise.resolve(loadTomorrow(true))] : [])
+  ])
+}
+const {
+  state: pullState,
+  text: pullText,
+  style: pullStyle,
+  snap: pullSnap,
+  onStart: onPullStart,
+  onMove: onPullMove,
+  onEnd: onPullEnd
+} = usePullRefresh(refreshAgenda)
+
 function swipe(event: TouchEvent) {
   const touch = event.changedTouches[0]
   if (!origin || !touch) return
@@ -43,7 +64,15 @@ function swipe(event: TouchEvent) {
 </script>
 
 <template>
-  <main class="page idx campus-page">
+  <main
+    class="page idx campus-page"
+    :class="{ 'pull-snap': pullSnap }"
+    :style="pullStyle"
+    @touchstart.passive="onPullStart"
+    @touchmove.passive="onPullMove"
+    @touchend.passive="onPullEnd"
+    @touchcancel.passive="onPullEnd"
+  >
     <header class="campus-head">
       <h1 class="a-app">徽程小助手</h1>
       <div class="mode">
@@ -163,6 +192,7 @@ function swipe(event: TouchEvent) {
         <ActivityCard v-for="a in activities" :key="a.acid" :a="a" @open="router.push('/detail/' + a.acid)" />
       </div>
     </section>
+    <PullRefreshTip :state="pullState" :text="pullText" />
   </main>
 </template>
 

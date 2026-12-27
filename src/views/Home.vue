@@ -6,6 +6,8 @@ import Glyph from '@/components/Glyph.vue'
 import { newestFirst } from '@/features/activities/list'
 import ActivityCard from '@/components/ActivityCard.vue'
 import AccountSheet from '@/components/AccountSheet.vue'
+import PullRefreshTip from '@/components/PullRefreshTip.vue'
+import { usePullRefresh } from '@/core/ui/pullRefresh'
 import { multiUser } from '@/env'
 import { getActivities, filterActivities, parseTime, relativeFromNow, type ListType } from '@/api'
 import type { Activity } from '@/api/types'
@@ -247,102 +249,15 @@ async function refresh() {
 }
 
 /* ---------- 上滑刷新（拉到底部后继续上滑触发当前栏目重新加载） ---------- */
-const pullState = ref<'' | 'pull' | 'ready' | 'refreshing' | 'done'>('')
-const pullText = computed(() => {
-  switch (pullState.value) {
-    case 'pull':
-      return '继续上滑刷新'
-    case 'ready':
-      return '松开刷新'
-    case 'refreshing':
-      return '正在刷新数据…'
-    case 'done':
-      return '已刷新'
-    default:
-      return ''
-  }
-})
-let pullStartY = 0
-let pullTracking = false
-/** 阻尼后的跟手位移（px）：拖动时内容跟着手指上移，松手回弹 */
-const pullOffset = ref(0)
-const PULL_TRIGGER = 70
-let pullVibed = false
-
-const pullStyle = computed(() =>
-  pullOffset.value > 0 ? { transform: `translateY(${-pullOffset.value}px)` } : {}
-)
-
-function atPageBottom(): boolean {
-  const doc = document.documentElement
-  return window.scrollY + window.innerHeight >= doc.scrollHeight - 12
-}
-
-function onPullStart(e: TouchEvent) {
-  if (pullState.value === 'refreshing') return
-  if (!e.touches || e.touches.length !== 1) return
-  if (!atPageBottom()) return
-  pullTracking = true
-  pullVibed = false
-  pullStartY = e.touches[0].clientY
-  if (pullState.value === 'done') pullState.value = ''
-}
-
-function onPullMove(e: TouchEvent) {
-  if (!pullTracking || !e.touches || !e.touches.length) return
-  const dy = pullStartY - e.touches[0].clientY
-  if (dy > 0 && atPageBottom()) {
-    // 阻尼：越拉越沉，最多上移 96px
-    pullOffset.value = Math.min(96, dy * 0.45)
-  } else if (dy < 4) {
-    pullOffset.value = 0
-  }
-  if (dy > 10 && atPageBottom()) {
-    if (dy >= PULL_TRIGGER) {
-      if (pullState.value !== 'ready' && !pullVibed) {
-        pullVibed = true
-        try {
-          navigator.vibrate?.(8)
-        } catch {
-          /* 不支持震动就算了 */
-        }
-      }
-      pullState.value = 'ready'
-    } else {
-      pullState.value = 'pull'
-    }
-  } else if (dy < 4) {
-    pullState.value = ''
-  }
-}
-
-function onPullEnd() {
-  if (!pullTracking) return
-  pullTracking = false
-  pullVibed = false
-  if (pullState.value !== 'ready') {
-    pullOffset.value = 0
-    if (pullState.value === 'pull') pullState.value = ''
-    return
-  }
-  pullOffset.value = 0
-  void doPullRefresh()
-}
-
-async function doPullRefresh() {
-  if (pullState.value === 'refreshing') return
-  pullState.value = 'refreshing'
-  pullOffset.value = 0
-  try {
-    await refresh()
-    pullState.value = 'done'
-    setTimeout(() => {
-      if (pullState.value === 'done') pullState.value = ''
-    }, 900)
-  } catch {
-    pullState.value = ''
-  }
-}
+const {
+  state: pullState,
+  text: pullText,
+  style: pullStyle,
+  snap: pullSnap,
+  onStart: onPullStart,
+  onMove: onPullMove,
+  onEnd: onPullEnd
+} = usePullRefresh(refresh)
 
 /** 老账号可能还没识别学院（旧版本只存了单数 college），进首页时补一次 */
 function ensureCollege() {
@@ -562,7 +477,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="page home campus-page"
-    :class="{ 'pull-snap': pullState !== 'pull' && pullState !== 'ready' }"
+    :class="{ 'pull-snap': pullSnap }"
     :style="pullStyle"
     @touchstart.passive="onPullStart"
     @touchmove.passive="onPullMove"
@@ -714,16 +629,7 @@ onBeforeUnmount(() => {
     <div v-if="errorMsg && shown.length" class="sentinel" role="status">
       {{ errorMsg }} <button class="btn btn-tonal btn-sm" @click="more">重试</button>
     </div>
-    <!-- 上滑刷新提示（teleport 到 body，避免被页面跟手位移的 transform 影响 fixed 定位） -->
-    <Teleport to="body">
-      <Transition name="pull-fade">
-        <div v-if="pullState" class="pull-tip" :class="pullState">
-          <span v-if="pullState === 'refreshing'" class="pull-spin" />
-          <span>{{ pullText }}</span>
-        </div>
-      </Transition>
-    </Teleport>
-
+    <PullRefreshTip :state="pullState" :text="pullText" />
     <AccountSheet :open="sheetOpen" :anchor="avatarEl" @close="sheetOpen = false" />
   </div>
 </template>
@@ -899,52 +805,5 @@ onBeforeUnmount(() => {
 }
 
 
-/* 上滑刷新提示（固定在底栏上方） */
-.pull-tip {
-  position: fixed;
-  left: 50%;
-  bottom: calc(var(--tabbar-h, 58px) + var(--safe-bottom, 0px) + 14px);
-  transform: translateX(-50%);
-  z-index: 55;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 999px;
-  background: var(--md-primary);
-  color: var(--md-on-primary);
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: 0 8px 20px -8px color-mix(in srgb, var(--md-primary) 70%, transparent);
-  pointer-events: none;
-  white-space: nowrap;
-}
-.pull-tip.ready {
-  background: var(--md-inverse-surface, var(--md-on-surface));
-  color: var(--md-inverse-on-surface, var(--md-surface));
-}
-.pull-tip.done {
-  background: var(--md-success, var(--md-primary));
-  color: var(--md-on-primary);
-}
-.pull-snap {
-  transition: transform var(--motion-base) var(--ease-standard);
-}
-.pull-spin {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-top-color: currentColor;
-  animation: spin 0.8s linear infinite;
-}
-.pull-fade-enter-active,
-.pull-fade-leave-active {
-  transition: opacity var(--motion-leave) var(--ease-standard);
-}
-.pull-fade-enter-from,
-.pull-fade-leave-to {
-  opacity: 0;
-}
+
 </style>
