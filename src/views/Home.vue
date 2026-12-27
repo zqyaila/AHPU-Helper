@@ -259,6 +259,30 @@ const {
   onEnd: onPullEnd
 } = usePullRefresh(refresh)
 
+/* 下拉刷新（覆盖整页根节点手势：到顶下拉 + 到底上滑两套互不干扰） */
+const {
+  state: pullDownState,
+  text: pullDownText,
+  style: pullDownStyle,
+  snap: pullDownSnap,
+  onStart: onPullDownStart,
+  onMove: onPullDownMove,
+  onEnd: onPullDownEnd
+} = usePullRefresh(refresh, { direction: 'down' })
+
+function handleTouchStart(e: TouchEvent) {
+  onPullStart(e)
+  onPullDownStart(e)
+}
+function handleTouchMove(e: TouchEvent) {
+  onPullMove(e)
+  onPullDownMove(e)
+}
+function handleTouchEnd() {
+  onPullEnd()
+  onPullDownEnd()
+}
+
 /** 老账号可能还没识别学院（旧版本只存了单数 college），进首页时补一次 */
 function ensureCollege() {
   const acc = currentAccount.value
@@ -477,12 +501,12 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="page home campus-page"
-    :class="{ 'pull-snap': pullSnap }"
-    :style="pullStyle"
-    @touchstart.passive="onPullStart"
-    @touchmove.passive="onPullMove"
-    @touchend.passive="onPullEnd"
-    @touchcancel.passive="onPullEnd"
+    :class="{ 'pull-snap': pullSnap && pullDownSnap }"
+    :style="[pullStyle, pullDownStyle]"
+    @touchstart.passive="handleTouchStart"
+    @touchmove.passive="handleTouchMove"
+    @touchend.passive="handleTouchEnd"
+    @touchcancel.passive="handleTouchEnd"
   >
     <header class="hd campus-head">
       <h1>第二课堂</h1>
@@ -629,6 +653,7 @@ onBeforeUnmount(() => {
     <div v-if="errorMsg && shown.length" class="sentinel" role="status">
       {{ errorMsg }} <button class="btn btn-tonal btn-sm" @click="more">重试</button>
     </div>
+    <PullRefreshTip :state="pullDownState" :text="pullDownText" placement="top" />
     <PullRefreshTip :state="pullState" :text="pullText" />
     <AccountSheet :open="sheetOpen" :anchor="avatarEl" @close="sheetOpen = false" />
   </div>

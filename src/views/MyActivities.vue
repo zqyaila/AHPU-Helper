@@ -253,18 +253,42 @@ const {
   onEnd: onPullEnd
 } = usePullRefresh(() => load(tab.value, true))
 
+/* 下拉刷新（覆盖整页根节点手势：到顶下拉 + 到底上滑两套互不干扰） */
+const {
+  state: pullDownState,
+  text: pullDownText,
+  style: pullDownStyle,
+  snap: pullDownSnap,
+  onStart: onPullDownStart,
+  onMove: onPullDownMove,
+  onEnd: onPullDownEnd
+} = usePullRefresh(() => load(tab.value, true), { direction: 'down' })
+
+function handleTouchStart(e: TouchEvent) {
+  onPullStart(e)
+  onPullDownStart(e)
+}
+function handleTouchMove(e: TouchEvent) {
+  onPullMove(e)
+  onPullDownMove(e)
+}
+function handleTouchEnd() {
+  onPullEnd()
+  onPullDownEnd()
+}
+
 onMounted(() => load(tab.value))
 </script>
 
 <template>
   <div
     class="page-plain my"
-    :class="{ 'pull-snap': pullSnap }"
-    :style="pullStyle"
-    @touchstart.passive="onPullStart"
-    @touchmove.passive="onPullMove"
-    @touchend.passive="onPullEnd"
-    @touchcancel.passive="onPullEnd"
+    :class="{ 'pull-snap': pullSnap && pullDownSnap }"
+    :style="[pullStyle, pullDownStyle]"
+    @touchstart.passive="handleTouchStart"
+    @touchmove.passive="handleTouchMove"
+    @touchend.passive="handleTouchEnd"
+    @touchcancel.passive="handleTouchEnd"
   >
     <header class="hd">
       <button class="back" @click="goBack()">
@@ -468,6 +492,7 @@ onMounted(() => load(tab.value))
           <button class="btn" style="width: 100%; margin-top: 12px" @click="showBatch = false">完成</button>
         </template>
     </BottomSheet>
+    <PullRefreshTip :state="pullDownState" :text="pullDownText" placement="top" />
     <PullRefreshTip :state="pullState" :text="pullText" />
   </div>
 </template>

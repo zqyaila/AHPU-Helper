@@ -53,6 +53,30 @@ const {
   onEnd: onPullEnd
 } = usePullRefresh(refreshAgenda)
 
+/* 下拉刷新（覆盖整页根节点手势：到顶下拉 + 到底上滑两套互不干扰） */
+const {
+  state: pullDownState,
+  text: pullDownText,
+  style: pullDownStyle,
+  snap: pullDownSnap,
+  onStart: onPullDownStart,
+  onMove: onPullDownMove,
+  onEnd: onPullDownEnd
+} = usePullRefresh(refreshAgenda, { direction: 'down' })
+
+function handleTouchStart(e: TouchEvent) {
+  onPullStart(e)
+  onPullDownStart(e)
+}
+function handleTouchMove(e: TouchEvent) {
+  onPullMove(e)
+  onPullDownMove(e)
+}
+function handleTouchEnd() {
+  onPullEnd()
+  onPullDownEnd()
+}
+
 function swipe(event: TouchEvent) {
   const touch = event.changedTouches[0]
   if (!origin || !touch) return
@@ -66,12 +90,12 @@ function swipe(event: TouchEvent) {
 <template>
   <main
     class="page idx campus-page"
-    :class="{ 'pull-snap': pullSnap }"
-    :style="pullStyle"
-    @touchstart.passive="onPullStart"
-    @touchmove.passive="onPullMove"
-    @touchend.passive="onPullEnd"
-    @touchcancel.passive="onPullEnd"
+    :class="{ 'pull-snap': pullSnap && pullDownSnap }"
+    :style="[pullStyle, pullDownStyle]"
+    @touchstart.passive="handleTouchStart"
+    @touchmove.passive="handleTouchMove"
+    @touchend.passive="handleTouchEnd"
+    @touchcancel.passive="handleTouchEnd"
   >
     <header class="campus-head">
       <h1 class="a-app">徽程小助手</h1>
@@ -192,6 +216,7 @@ function swipe(event: TouchEvent) {
         <ActivityCard v-for="a in activities" :key="a.acid" :a="a" @open="router.push('/detail/' + a.acid)" />
       </div>
     </section>
+    <PullRefreshTip :state="pullDownState" :text="pullDownText" placement="top" />
     <PullRefreshTip :state="pullState" :text="pullText" />
   </main>
 </template>

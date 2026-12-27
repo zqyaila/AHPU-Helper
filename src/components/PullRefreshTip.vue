@@ -5,13 +5,15 @@
  */
 import type { PullState } from '@/core/ui/pullRefresh'
 
-defineProps<{ state: PullState; text: string }>()
+withDefaults(defineProps<{ state: PullState; text: string; placement?: 'top' | 'bottom' }>(), {
+  placement: 'bottom'
+})
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="pull-fade">
-      <div v-if="state" class="pull-tip" :class="state">
+      <div v-if="state" class="pull-tip" :class="[state, placement]">
         <span v-if="state === 'refreshing'" class="pull-spin" />
         <span>{{ text }}</span>
       </div>
@@ -39,6 +41,10 @@ defineProps<{ state: PullState; text: string }>()
   box-shadow: 0 8px 20px -8px color-mix(in srgb, var(--md-primary) 70%, transparent);
   pointer-events: none;
   white-space: nowrap;
+}
+.pull-tip.top {
+  top: calc(var(--safe-top, 0px) + 14px);
+  bottom: auto;
 }
 .pull-tip.ready {
   background: var(--md-inverse-surface, var(--md-on-surface));
