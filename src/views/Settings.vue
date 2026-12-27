@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, defineAsyncComponent } from 'vue'
+import { computed, ref, onMounted, watch, defineAsyncComponent } from 'vue'
 import { useRouter } from 'vue-router'
 import { Capacitor } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
@@ -7,7 +7,16 @@ import { settings, resetSettings, humanMinutes } from '@/store/settings'
 import { currentAccount, accountState } from '@/store/account'
 import CoEnrolPicker from '@/components/CoEnrolPicker.vue'
 import { coSign, setCoSignAll, signTargets, otherAccountCount } from '@/store/coSign'
-import { newPush, checkNow as checkNewNow, channelState, openSystemNotificationSettings } from '@/newPush'
+import {
+  newPush,
+  checkNow as checkNewNow,
+  channelState,
+  openSystemNotificationSettings,
+  pushState,
+  testNotification,
+  repairPushSession,
+  type PushStatus
+} from '@/newPush'
 import { tabState, tabMeta, moveTab, resetTabs } from '@/store/tabOrder'
 import { multiUser } from '@/env'
 import { collectSettings } from '@/core/module/registry'
@@ -85,6 +94,8 @@ const isNative = Capacitor.isNativePlatform()
 const chState = computed(() => {
   if (!isNative) return { tone: '', text: '' }
   if (!chEnabled.value) return { tone: 'warn', text: '系统通知被关掉了，点右边去打开' }
+  if (chImportance.value === 0)
+    return { tone: 'warn', text: '「新活动」通知类别被关闭了，点右边去打开' }
   if (chImportance.value >= 4) return { tone: 'ok', text: '通知等级：高（会从顶部弹出）' }
   if (chImportance.value === 3)
     return { tone: 'warn', text: '通知等级被降成「默认」，只会进通知栏，不会弹横幅' }
@@ -99,19 +110,96 @@ async function refreshChannel() {
   chImportance.value = s.importance
 }
 
+/* 推送运行状态：上次检查、下次计划、历史记录（原生诊断） */
+const pushStatus = ref<PushStatus | null>(null)
+const testingPush = ref(false)
+const testPushMsg = ref('')
+const repairingPush = ref(false)
+
+async function refreshPushStatus() {
+  pushStatus.value = await pushState()
+}
+
+function fmtWhen(ts: number): string {
+  if (!ts) return '—'
+  const d = new Date(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  const now = new Date()
+  const sameDay = d.toDateString() === now.toDateString()
+  return `${sameDay ? '' : `${d.getMonth() + 1}/${d.getDate()} `}${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+const pushLastText = computed(() => {
+  const s = pushStatus.value
+  if (!s || !s.lastAt) return '还没有检查记录'
+  return `${fmtWhen(s.lastAt)}${s.lastTotal > 0 ? ` · 范围内 ${s.lastTotal} 个` : ''}`
+})
+
+const pushNextText = computed(() => {
+  const s = pushStatus.value
+  if (!s || !s.nextAt) return '未安排（开关未开）'
+  return fmtWhen(s.nextAt)
+})
+
+const pushHistory = computed(() => (pushStatus.value?.history || []).slice(0, 6))
+
+const pushLastIsBad = computed(() => {
+  const m = pushStatus.value?.lastMsg || ''
+  if (!m) return false
+  return /失败|失效|权限|关闭|网络|异常|超时|未开|保留/.test(m)
+})
+
 async function doCheckNew() {
   if (checkingNew.value) return
   checkingNew.value = true
   newPushMsg.value = ''
   try {
     const r = await checkNewNow(true)
-    newPushMsg.value = r.ok ? (r.found ? `新 ${r.found} 个` : r.msg || '暂无新的') : r.msg
+    const base = r.ok ? (r.found ? `新 ${r.found} 个` : r.msg || '暂无新的') : r.msg
+    newPushMsg.value = r.recovered ? `已自动恢复登录 · ${base}` : base
   } finally {
     checkingNew.value = false
     refreshChannel()
-    setTimeout(() => (newPushMsg.value = ''), 5000)
+    refreshPushStatus()
+    setTimeout(() => (newPushMsg.value = ''), 7000)
   }
 }
+
+async function doTestPush() {
+  if (testingPush.value) return
+  testingPush.value = true
+  testPushMsg.value = ''
+  try {
+    const r = await testNotification()
+    testPushMsg.value = r.msg || (r.ok ? '已发送' : '发送失败')
+    refreshChannel()
+  } finally {
+    testingPush.value = false
+    setTimeout(() => (testPushMsg.value = ''), 6000)
+  }
+}
+
+async function doRepairPush() {
+  if (repairingPush.value) return
+  repairingPush.value = true
+  newPushMsg.value = ''
+  try {
+    const r = await repairPushSession(true)
+    newPushMsg.value = r.msg
+    await refreshChannel()
+    await refreshPushStatus()
+  } finally {
+    repairingPush.value = false
+    setTimeout(() => (newPushMsg.value = ''), 7000)
+  }
+}
+
+watch(activeGroup, (g) => {
+  if (g === 'notify') {
+    refreshChannel()
+    refreshPushStatus()
+  }
+})
 
 /* ---------- 共同签到 ---------- */
 /** 一共有几个其他账号可带 */
@@ -218,6 +306,7 @@ async function askPerm() {
 
 onMounted(refreshPerm)
 onMounted(refreshChannel)
+onMounted(refreshPushStatus)
 
 /* ---------- 记住学号密码 ---------- */
 const rememberCred = ref(true)
@@ -794,6 +883,11 @@ async function doReset() {
           <span class="arrow">{{ newPushMsg || '›' }}</span>
         </button>
 
+        <button v-if="isNative" class="link-row" :disabled="testingPush || !newPush.on" @click="doTestPush">
+          <span>{{ testingPush ? '发送中…' : '发送测试通知' }}</span>
+          <span class="arrow">{{ testPushMsg || '›' }}</span>
+        </button>
+
         <button
           v-if="isNative && chState.text"
           class="link-row"
@@ -802,6 +896,34 @@ async function doReset() {
           <span :class="{ 'ch-warn': chState.tone === 'warn' }">{{ chState.text }}</span>
           <span class="arrow">去设置 ›</span>
         </button>
+
+        <div v-if="isNative" class="push-diag">
+          <div class="pd-row">
+            <span>上次检查</span>
+            <b>{{ pushLastText }}</b>
+          </div>
+          <div class="pd-row">
+            <span>上次结果</span>
+            <b :class="{ 'pd-bad': pushLastIsBad }">{{ pushStatus?.lastMsg || '—' }}</b>
+          </div>
+          <div class="pd-row">
+            <span>下次后台检查</span>
+            <b>{{ pushNextText }}</b>
+          </div>
+          <div v-if="pushStatus?.needLogin" class="pd-warn">
+            <span>后台登录已失效，推送已暂停</span>
+            <button class="pd-btn" :disabled="repairingPush" @click="doRepairPush">
+              {{ repairingPush ? '恢复中…' : '重新登录恢复' }}
+            </button>
+          </div>
+          <div v-if="pushHistory.length" class="pd-hist">
+            <div class="pd-hist-t">最近记录</div>
+            <div v-for="(h, i) in pushHistory" :key="i" class="pd-hist-row">
+              <span>{{ fmtWhen(h.at) }}</span>
+              <span class="pd-hist-msg">{{ h.msg || (h.found ? `新 ${h.found} 个` : '无新增') }}</span>
+            </div>
+          </div>
+        </div>
 
         <p class="sec-desc">
           两类都会盯：已经能报名的、以及报名还没开始但已发布的（会告诉你什么时候开抢）。
@@ -1650,5 +1772,83 @@ async function doReset() {
   font-size: 11px;
   line-height: 1.8;
   color: var(--md-on-surface-3);
+}
+
+/* 新活动推送诊断信息 */
+.push-diag {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--md-surface-1);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--md-on-surface-2);
+}
+.pd-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0;
+}
+.pd-row span {
+  flex: none;
+  color: var(--md-on-surface-3);
+}
+.pd-row b {
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.pd-row b.pd-bad {
+  color: var(--md-warning);
+}
+.pd-warn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+  font-weight: 600;
+}
+.pd-btn {
+  flex: none;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--md-error);
+  color: var(--md-on-error);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.pd-hist {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--md-outline);
+}
+.pd-hist-t {
+  margin-bottom: 4px;
+  color: var(--md-on-surface-3);
+  font-size: 11px;
+}
+.pd-hist-row {
+  display: flex;
+  gap: 8px;
+  padding: 1px 0;
+  font-variant-numeric: tabular-nums;
+}
+.pd-hist-row > span:first-child {
+  flex: none;
+  color: var(--md-on-surface-3);
+}
+.pd-hist-msg {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 </style>

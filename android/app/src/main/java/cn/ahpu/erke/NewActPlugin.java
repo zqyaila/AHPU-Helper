@@ -38,6 +38,8 @@ public class NewActPlugin extends Plugin {
     static final String CFG = "cfg";
     /** 上一次检查的结果（时间/数量/原因），与 cfg 分开存，免得 configure 冲掉 */
     static final String STATE = "state";
+    /** 下一次已排好的检查时间（毫秒时间戳）；用于避免每次同步配置都把闹钟重新计时 */
+    static final String NEXT_AT = "next_at";
     static final String ACTION_CHECK = "cn.ahpu.erke.NEW_ACT_CHECK";
     /** 闹钟的 requestCode，全 App 只有一个新活动检查闹钟 */
     static final int REQ_CHECK = 2001;
@@ -72,6 +74,10 @@ public class NewActPlugin extends Plugin {
         boolean on = Boolean.TRUE.equals(call.getBoolean("on", false)) && !uid.isEmpty() && !cookie.isEmpty();
         int minutes = Math.max(MIN_MINUTES, intOf(call.getInt("minutes", 30), 30));
 
+        JSONObject oldCfg = loadConfig(getContext());
+        boolean wasOn = oldCfg != null && oldCfg.optBoolean("on", false);
+        int oldMinutes = oldCfg != null ? oldCfg.optInt("minutes", 30) : -1;
+
         try {
             JSONObject cfg = new JSONObject();
             cfg.put("uid", uid);
@@ -95,7 +101,11 @@ public class NewActPlugin extends Plugin {
         if (on) {
             // 先把渠道建出来：设置页要能立刻读到它的真实等级（横幅开没开）
             NewActReceiver.ensureChannel(ctx);
-            scheduleNext(ctx, minutes);
+            // 只有开关状态/间隔变化、之前没排过、或已排的时间已经过期时才重排；
+            // 单纯同步筛选条件、刷新 cookie 不应把原定闹钟往后推
+            long nextAt = prefs(ctx).getLong(NEXT_AT, 0L);
+            boolean needSchedule = !wasOn || oldMinutes != minutes || nextAt <= System.currentTimeMillis();
+            if (needSchedule) scheduleNext(ctx, minutes);
             // 第一次开启：立刻跑一次把当前活动记成基线，否则要等一个间隔才开始生效
             if (!prefs(ctx).contains("snap_" + uid)) {
                 new Thread(() -> {
@@ -121,16 +131,25 @@ public class NewActPlugin extends Plugin {
         final Context ctx = getContext().getApplicationContext();
         new Thread(() -> {
             int found = 0;
+            int total = 0;
+            boolean ok = false;
+            boolean needLogin = false;
             String msg = "";
             try {
                 NewActReceiver.Result r = NewActReceiver.runCheck(ctx);
                 found = r.found;
+                total = r.total;
+                ok = r.ok;
+                needLogin = r.needLogin;
                 msg = r.msg;
             } catch (Exception e) {
                 msg = "检查失败: " + e.getMessage();
             }
             JSObject ret = new JSObject();
             ret.put("found", found);
+            ret.put("total", total);
+            ret.put("ok", ok);
+            ret.put("needLogin", needLogin);
             ret.put("msg", msg);
             call.resolve(ret);
         }).start();
@@ -213,17 +232,45 @@ public class NewActPlugin extends Plugin {
             ret.put("on", cfg.optBoolean("on", false));
             ret.put("minutes", cfg.optInt("minutes", 30));
         }
+        ret.put("nextAt", prefs(getContext()).getLong(NEXT_AT, 0L));
         try {
             String raw = prefs(getContext()).getString(STATE, null);
             JSONObject st = raw == null ? null : new JSONObject(raw);
             if (st != null) {
                 ret.put("lastAt", st.optLong("lastAt", 0));
                 ret.put("lastFound", st.optInt("lastFound", 0));
+                ret.put("lastTotal", st.optInt("lastTotal", 0));
                 ret.put("lastMsg", st.optString("lastMsg", ""));
+                ret.put("needLogin", st.optBoolean("needLogin", false));
+                JSArray hist = new JSArray();
+                JSONArray arr = st.optJSONArray("history");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject h = arr.optJSONObject(i);
+                        if (h == null) continue;
+                        JSObject o = new JSObject();
+                        o.put("at", h.optLong("at", 0));
+                        o.put("found", h.optInt("found", 0));
+                        o.put("total", h.optInt("total", 0));
+                        o.put("msg", h.optString("msg", ""));
+                        hist.put(o);
+                    }
+                }
+                ret.put("history", hist);
             }
         } catch (Exception ignored) {
             // 诊断信息读不出来不影响配置
         }
+        call.resolve(ret);
+    }
+
+    /** 发送一条测试通知（设置页按钮用） */
+    @PluginMethod
+    public void testNotify(PluginCall call) {
+        String err = NewActReceiver.testNotify(getContext().getApplicationContext());
+        JSObject ret = new JSObject();
+        ret.put("ok", err == null || err.isEmpty());
+        ret.put("msg", err == null || err.isEmpty() ? "测试通知已发送" : err);
         call.resolve(ret);
     }
 
@@ -258,6 +305,7 @@ public class NewActPlugin extends Plugin {
             } else {
                 am.set(AlarmManager.RTC_WAKEUP, at, pi);
             }
+            prefs(ctx).edit().putLong(NEXT_AT, at).apply();
         } catch (Exception ignored) {
             // 排不上就等下次 App 打开时补，不影响其它功能
         }
@@ -272,6 +320,7 @@ public class NewActPlugin extends Plugin {
                 // 没排过也没关系
             }
         }
+        prefs(ctx).edit().remove(NEXT_AT).apply();
     }
 
     /** 开机 / 覆盖安装后重排（闹钟会随进程一起丢） */

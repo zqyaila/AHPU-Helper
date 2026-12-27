@@ -18,6 +18,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { currentAccount, onAccountSwitch } from '@/store/account'
 import { settings } from '@/store/settings'
 import { ensurePermission } from '@/notify'
+import { reloginFor } from '@/session'
 
 const KEY = 'erke.newpush.v1'
 const NATIVE = Capacitor.isNativePlatform()
@@ -47,6 +48,21 @@ function read(): PushConfig {
 
 export const newPush = reactive<PushConfig>(read())
 
+/** 间隔下限 5 分钟（与原生 MIN_MINUTES 一致），上限一天；非法输入回落到 30 */
+function clampMinutes(v: unknown): number {
+  const n = Math.round(Number(v))
+  if (!Number.isFinite(n)) return 30
+  return Math.min(1440, Math.max(5, n))
+}
+
+watch(
+  () => newPush.minutes,
+  (v) => {
+    const c = clampMinutes(v)
+    if (c !== newPush.minutes) newPush.minutes = c
+  }
+)
+
 watch(
   newPush,
   (v) => {
@@ -67,7 +83,7 @@ function payload() {
     uid: acc?.uid || '',
     cookie: acc?.cookie || '',
     on: !!newPush.on && !!acc?.uid,
-    minutes: Math.max(15, Number(newPush.minutes) || 30),
+    minutes: clampMinutes(newPush.minutes),
     filterOn: !!settings.filterEnabled,
     // 新筛选：5 维度 × 校级/院级/班级 三套，整份 JSON 交给原生按同一口径判定
     filters: JSON.stringify(settings.filters || {})
@@ -103,25 +119,152 @@ export async function sync(): Promise<void> {
 
 let lastCheckAt = 0
 
+export interface PushHistoryItem {
+  at: number
+  found: number
+  total: number
+  msg: string
+}
+
+export interface PushStatus {
+  on: boolean
+  minutes: number
+  lastAt: number
+  lastFound: number
+  lastTotal: number
+  lastMsg: string
+  /** 后台最近一次检查发现登录失效（需要重新登录后才会继续推送） */
+  needLogin: boolean
+  /** 下一次已排好的后台检查时间（毫秒时间戳，0=未安排） */
+  nextAt: number
+  history: PushHistoryItem[]
+}
+
+/** 读原生侧保存的推送运行状态（上次检查、下次计划、历史），NATIVE 不可用返回 null */
+export async function pushState(): Promise<PushStatus | null> {
+  if (!NATIVE) return null
+  try {
+    const r = await NewAct.state()
+    const rawHist = Array.isArray(r?.history) ? r.history : []
+    const history: PushHistoryItem[] = rawHist.map((h: any) => ({
+      at: Number(h?.at) || 0,
+      found: Number(h?.found) || 0,
+      total: Number(h?.total) || 0,
+      msg: String(h?.msg || '')
+    }))
+    return {
+      on: r?.on !== false,
+      minutes: Number(r?.minutes) || 30,
+      lastAt: Number(r?.lastAt) || 0,
+      lastFound: Number(r?.lastFound) || 0,
+      lastTotal: Number(r?.lastTotal) || 0,
+      lastMsg: String(r?.lastMsg || ''),
+      needLogin: !!r?.needLogin,
+      nextAt: Number(r?.nextAt) || 0,
+      history
+    }
+  } catch {
+    return null
+  }
+}
+
+async function runNativeCheck(): Promise<any> {
+  try {
+    return await NewAct.checkNow()
+  } catch (e: any) {
+    return { ok: false, found: 0, msg: e?.message || '检查失败' }
+  }
+}
+
+export interface CheckResult {
+  ok: boolean
+  found: number
+  msg: string
+  /** 本次检查发现后台登录已失效 */
+  needLogin?: boolean
+  /** 本次检查过程中自动恢复了登录 */
+  recovered?: boolean
+}
+
 /**
  * 检查一次。
  * `force` 用于用户主动点"立即检查"；回前台自动触发时做 2 分钟节流，
  * 免得用户在几个页面间来回切就把接口刷爆。
+ *
+ * 后台检查发现登录失效时：用户主动点会允许弹一次登录窗口完成恢复；
+ * 自动触发（回前台/定时）只尝试静默登录，不打扰用户；恢复后立刻下发新 cookie 并重查。
  */
-export async function checkNow(force = false): Promise<{ ok: boolean; found: number; msg: string }> {
+export async function checkNow(force = false): Promise<CheckResult> {
   if (!NATIVE) return { ok: false, found: 0, msg: '仅 App 内可用' }
   if (!force && Date.now() - lastCheckAt < 120_000) {
     return { ok: true, found: 0, msg: '刚刚检查过' }
   }
-  const granted = await ensurePermission()
-  if (!granted) return { ok: false, found: 0, msg: '没有通知权限，去系统设置里打开' }
+  // 用户主动点：申请一次通知权限；即使拒绝也继续，让原生把「权限没开」和待通知的活动记下来
+  if (force) await ensurePermission().catch(() => false)
   lastCheckAt = Date.now()
   await sync()
+
+  const uid = currentAccount.value?.uid || ''
+  const visible = typeof document === 'undefined' || document.visibilityState === 'visible'
+  let recovered = false
+
+  // 原生上次已报告登录失效：先尝试静默续上（不弹窗），免得白跑一轮
+  if (uid && visible) {
+    const st = await pushState()
+    if (st?.needLogin) {
+      const rr = await reloginFor(uid, { force: true, interactive: false }).catch(() => null)
+      if (rr?.ok) {
+        recovered = true
+        await sync()
+      }
+    }
+  }
+
+  let r = await runNativeCheck()
+  if (uid && visible && (r?.needLogin || /登录已失效/.test(String(r?.msg || '')))) {
+    const rr = await reloginFor(uid, { force: true, interactive: force }).catch(() => null)
+    if (rr?.ok) {
+      recovered = true
+      await sync()
+      r = await runNativeCheck()
+    } else if (force) {
+      return {
+        ok: false,
+        found: 0,
+        msg: `登录已失效：${rr?.reason || '请重新登录'}`,
+        needLogin: true
+      }
+    }
+  }
+
+  const ok = r?.ok !== false && !r?.needLogin
+  const found = Number(r?.found) || 0
+  const msg = String(r?.msg || (ok ? '' : '检查失败'))
+  return { ok, found, msg, needLogin: !!r?.needLogin, recovered }
+}
+
+/** 用户在设置页点「重新登录」恢复后台推送：允许弹可见登录窗口，成功后重查一次 */
+export async function repairPushSession(interactive = true): Promise<{ ok: boolean; msg: string }> {
+  if (!NATIVE) return { ok: false, msg: '仅 App 内可用' }
+  const uid = currentAccount.value?.uid || ''
+  if (!uid) return { ok: false, msg: '还没有登录' }
+  const rr = await reloginFor(uid, { force: true, interactive }).catch(() => null)
+  if (!rr?.ok) return { ok: false, msg: rr?.reason || '重新登录失败' }
+  await sync()
+  const r = await runNativeCheck()
+  const msg = String(r?.msg || '')
+  return { ok: r?.ok !== false, msg: msg ? `已恢复登录 · ${msg}` : '登录已恢复' }
+}
+
+/** 发送一条测试通知（设置页按钮用） */
+export async function testNotification(): Promise<{ ok: boolean; msg: string }> {
+  if (!NATIVE) return { ok: false, msg: '仅 App 内可用' }
+  await ensurePermission().catch(() => false)
   try {
-    const r = await NewAct.checkNow()
-    return { ok: true, found: Number(r?.found) || 0, msg: String(r?.msg || '') }
+    const r = await NewAct.testNotify()
+    return { ok: r?.ok !== false, msg: String(r?.msg || '') }
   } catch (e: any) {
-    return { ok: false, found: 0, msg: e?.message || '检查失败' }
+    return { ok: false, msg: e?.message || '发送测试通知失败' }
   }
 }
 
@@ -235,4 +378,8 @@ export function installNewPush() {
 
   // 冷启动也来一次：登录态是从本地恢复的，原生那边可能还没配置
   later(2500)
+  // 启动后补一次前台检查：若后台检查曾因登录失效停下，这一步会自动尝试恢复
+  setTimeout(() => {
+    if (newPush.on && document.visibilityState === 'visible') checkNow().catch(() => {})
+  }, 3500)
 }

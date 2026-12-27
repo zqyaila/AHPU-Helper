@@ -32,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -76,6 +77,13 @@ public class NewActReceiver extends BroadcastReceiver {
     private static final int SNAP_LIMIT = 400;
     /** 后端每页实际返回 50 条，参数只作提示 */
     private static final int PAGE_SIZE = 50;
+    /** 单次检查最多翻多少页（可报名 10 页≈500 条，最新发布 4 页≈200 条） */
+    private static final int MAX_REG_PAGES = 10;
+    private static final int MAX_NEW_PAGES = 4;
+    /** 翻页总时间预算，广播接收器不能无限跑 */
+    private static final long PAGES_BUDGET_MS = 25_000L;
+    /** 推送历史保留最近多少条 */
+    private static final int HISTORY_LIMIT = 10;
     /** 建基线时"多新才算新"：最近 2 小时发布的仍然推 */
     private static final long FRESH_MS = 2 * 3600_000L;
 
@@ -86,7 +94,11 @@ public class NewActReceiver extends BroadcastReceiver {
 
     public static final class Result {
         public int found;
+        public int total;
         public String msg = "";
+        /** 后台登录态失效：需要重新登录后重试 */
+        public boolean needLogin;
+        public boolean ok;
     }
 
     @Override
@@ -144,27 +156,33 @@ public class NewActReceiver extends BroadcastReceiver {
             return res;
         }
 
-        // 两路：可报名（type=3）+ 最新发布前两页（type=0，倒序）
-        // 「即将报名」的活动还没进入 type=3，只能从最新发布里捞
-        Page reg = fetch(url(uid, 3, 0), cookie);
-        Page p0 = fetch(url(uid, 0, 0), cookie);
-        Page p1 = fetch(url(uid, 0, 1), cookie);
-        List<JSONObject> newest = new ArrayList<>();
-        if (p0.items != null) newest.addAll(p0.items);
-        if (p1.items != null) newest.addAll(p1.items);
-        boolean newestOk = p0.items != null || p1.items != null;
+        long now = System.currentTimeMillis();
+        long deadline = now + PAGES_BUDGET_MS;
 
-        if (reg.items == null && !newestOk) {
-            // 两路都拿不到：大概率是会话失效（被重定向到登录页）
-            String why = "登录已失效".equals(reg.err) || "登录已失效".equals(p0.err)
-                || "登录已失效".equals(p1.err) ? "登录已失效" : "网络不可用";
+        // 可报名（type=3）翻完整个列表；最新发布（type=0）翻前几页，用来发现"报名未开始"的活动
+        Fetched regF = fetchPages(uid, cookie, 3, MAX_REG_PAGES, deadline);
+        Fetched newF = fetchPages(uid, cookie, 0, MAX_NEW_PAGES, deadline);
+        List<JSONObject> reg = regF.items;
+        List<JSONObject> newest = newF.items;
+        boolean newestOk = newest != null;
+
+        if (reg == null && !newestOk) {
+            // 两路都拿不到：优先判断是不是会话失效，其次把具体网络/接口原因说清楚
+            boolean auth = "登录已失效".equals(regF.err) || "登录已失效".equals(newF.err);
+            String why = auth ? "登录已失效"
+                : !regF.err.isEmpty() ? regF.err
+                : !newF.err.isEmpty() ? newF.err : "网络不可用";
+            res.ok = false;
             res.msg = why;
-            saveState(ctx, 0, why);
+            res.needLogin = auth;
+            JSONObject prevState = loadStateObject(NewActPlugin.prefs(ctx));
+            boolean wasNeedLogin = prevState != null && prevState.optBoolean("needLogin", false);
+            saveState(ctx, 0, 0, why, auth);
+            if (auth) notifyAuthExpired(ctx, wasNeedLogin);
             return res;
         }
 
-        long now = System.currentTimeMillis();
-        Map<String, Cand> cands = buildCandidates(reg.items, newest, now);
+        Map<String, Cand> cands = buildCandidates(reg, newest, now);
 
         List<Cand> hits = new ArrayList<>();
         for (Cand c : cands.values()) {
@@ -179,11 +197,11 @@ public class NewActReceiver extends BroadcastReceiver {
         JSONObject old = readSnap(sp, uidKey);
         boolean firstTime = old == null || !fk.equals(sp.getString(fkKey, ""));
 
-        // 某一路失败时，把上次快照里属于这一路的条目带过来，避免"这次没拿到"
+        // 某一路失败/没翻完整时，把上次快照里属于这一路的条目带过来，避免"这次没拿到"
         // 被当成"这些活动都没了"、下一轮又全部重推
         if (!firstTime) {
-            if (reg.items == null) restore(old, hits, "e");
-            if (!newestOk) restore(old, hits, "u");
+            if (!regF.complete) restore(old, hits, "e");
+            if (!newF.complete) restore(old, hits, "u");
         }
 
         // 差异：新增的可报名 / 新增的即将报名 / 从即将变成开始报名
@@ -205,38 +223,116 @@ public class NewActReceiver extends BroadcastReceiver {
             }
         }
 
-        // 先落快照再发通知：通知失败也不会下一轮重复推
-        saveSnap(sp, uidKey, fkKey, fk, hits);
+        res.total = hits.size();
+        res.ok = true;
 
         if (push.isEmpty()) {
+            saveSnap(sp, uidKey, fkKey, fk, hits, old, null);
             res.msg = summary(hits.size(), 0, firstTime);
-            saveState(ctx, 0, res.msg);
+            saveState(ctx, 0, hits.size(), res.msg, false);
             return res;
         }
 
-        // 没有通知权限时发出去也是静默丢弃，与其让人以为"没新活动"，不如说清楚
-        if (!canNotify(ctx)) {
-            res.msg = "有 " + push.size() + " 个新活动，但通知权限没开";
-            saveState(ctx, 0, res.msg);
+        // 通知发不出去（权限被关 / 渠道被关）时不要记账：这些活动继续留在旧快照之外，
+        // 下一轮仍会被当成新增，授权后自然补推
+        ensureChannel(ctx);
+        String blocked = notifyBlocker(ctx);
+        if (!blocked.isEmpty()) {
+            Set<String> keep = new HashSet<>();
+            for (Cand c : push) keep.add(c.acid);
+            saveSnap(sp, uidKey, fkKey, fk, hits, old, keep);
+            res.found = 0;
+            res.msg = "有 " + push.size() + " 个新活动，但" + blocked + "，已保留待通知";
+            saveState(ctx, 0, hits.size(), res.msg, false);
             return res;
         }
 
-        notifyAll(ctx, uid, cookie, push);
-        res.found = push.size();
-        res.msg = summary(hits.size(), push.size(), firstTime);
-        saveState(ctx, push.size(), res.msg);
+        // 先发通知：只有真正提交成功的活动才写进快照（更新为新状态），
+        // 失败/未发出的保留旧快照（或干脆不写），下轮会再次进入 push 重试
+        Set<String> failed = notifyAll(ctx, uid, cookie, push);
+        Set<String> keepOld = new HashSet<>();
+        for (Cand c : push) {
+            if (failed.contains(c.acid)) keepOld.add(c.acid);
+        }
+        saveSnap(sp, uidKey, fkKey, fk, hits, old, keepOld);
+
+        int sent = push.size() - failed.size();
+        if (sent < 0) sent = 0;
+        res.found = sent;
+        if (failed.isEmpty()) {
+            res.msg = summary(hits.size(), push.size(), firstTime);
+        } else if (sent == 0) {
+            res.msg = "有 " + push.size() + " 个新活动，但通知发送失败，已保留待重试";
+        } else {
+            res.msg = "新增 " + sent + " 个（" + failed.size() + " 个通知失败，已保留待重试）";
+        }
+        saveState(ctx, res.found, hits.size(), res.msg, false);
         return res;
     }
 
-    private static boolean canNotify(Context ctx) {
+    /** 通知发不出去的阻塞原因；空串表示可以正常发 */
+    private static String notifyBlocker(Context ctx) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                return NotificationManagerCompat.from(ctx).areNotificationsEnabled();
+                if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return "通知权限没开";
             }
         } catch (Exception ignored) {
-            // 查不出来就当能发
+            // 查不出来按能发处理
         }
-        return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    NotificationChannel ch = nm.getNotificationChannel(CHANNEL);
+                    if (ch != null && ch.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                        return "「新活动」通知类别被关闭";
+                    }
+                }
+            } catch (Exception ignored) {
+                // 渠道查不到不拦
+            }
+        }
+        return "";
+    }
+
+    /** 后台登录失效时提醒一次（每次失效只提醒一次，恢复正常后清零） */
+    private static void notifyAuthExpired(Context ctx, boolean wasNeedLogin) {
+        if (wasNeedLogin) return;
+        try {
+            ensureChannel(ctx);
+            if (!notifyBlocker(ctx).isEmpty()) return;
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            post(nm, ctx, "auth-expired", "", "新活动推送已暂停",
+                "后台登录已失效，点此打开 App 自动恢复登录");
+        } catch (Exception e) {
+            Log.w(TAG, "auth notify failed", e);
+        }
+    }
+
+    /** 「发送测试通知」按钮：空串表示发送成功，否则返回原因 */
+    static String testNotify(Context ctx) {
+        try {
+            ensureChannel(ctx);
+            String blocked = notifyBlocker(ctx);
+            if (!blocked.isEmpty()) return blocked;
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return "系统通知服务不可用";
+            boolean ok = post(nm, ctx, "test-push", "", "新活动推送测试",
+                "如果你能看到这条通知，说明新活动推送可以正常送达。");
+            return ok ? "" : "通知发送失败";
+        } catch (Exception e) {
+            return "通知发送失败：" + (e.getMessage() == null ? "未知原因" : e.getMessage());
+        }
+    }
+
+    private static JSONObject loadStateObject(SharedPreferences sp) {
+        try {
+            String raw = sp.getString(NewActPlugin.STATE, null);
+            return raw == null ? null : new JSONObject(raw);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** 某一路这次没拿到：把上次快照里属于这一路的条目带进新快照，避免下一轮全量重推 */
@@ -539,78 +635,105 @@ public class NewActReceiver extends BroadcastReceiver {
         }
     }
 
-    private static void notifyAll(Context ctx, String uid, String cookie, List<Cand> push) {
+    /** 发送通知；返回没能发出去（需要下轮重试）的活动 acid 集合 */
+    private static Set<String> notifyAll(Context ctx, String uid, String cookie, List<Cand> push) {
+        Set<String> failed = new HashSet<>();
+        NotificationManager nm;
         try {
-            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-
+            nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                for (Cand c : push) failed.add(c.acid);
+                return failed;
+            }
             ensureChannel(ctx);
+            if (!notifyBlocker(ctx).isEmpty()) {
+                for (Cand c : push) failed.add(c.acid);
+                return failed;
+            }
 
             int n = Math.min(push.size(), MAX_NOTICES);
             for (int i = 0; i < n; i++) {
                 Cand c = push.get(i);
-                // 学时只有详情里一定有，只给要推的这几条补，避免无谓请求
-                if (c.xs.isEmpty()) c.xs = detailXs(uid, cookie, c.acid);
+                try {
+                    // 学时只有详情里一定有，只给要推的这几条补，避免无谓请求
+                    if (c.xs.isEmpty()) c.xs = detailXs(uid, cookie, c.acid);
 
-                String title;
-                if (Cand.KIND_GO.equals(c.kind)) title = join("开始报名", c.level);
-                else if ("u".equals(c.state)) title = join("即将可报名", c.level);
-                else title = join("新活动", c.level);
+                    String title;
+                    if (Cand.KIND_GO.equals(c.kind)) title = join("开始报名", c.level);
+                    else if ("u".equals(c.state)) title = join("即将可报名", c.level);
+                    else title = join("新活动", c.level);
 
-                // 即将报名的，用户最关心"什么时候开抢"，就把报名时间放前面
-                String when = "u".equals(c.state) && !c.enrolStart.isEmpty()
-                    ? "报名 " + fmtTime(c.enrolStart)
-                    : fmtTime(c.start);
+                    // 即将报名的，用户最关心"什么时候开抢"，就把报名时间放前面
+                    String when = "u".equals(c.state) && !c.enrolStart.isEmpty()
+                        ? "报名 " + fmtTime(c.enrolStart)
+                        : fmtTime(c.start);
 
-                StringBuilder text = new StringBuilder(c.name);
-                if (!when.isEmpty() || !c.xs.isEmpty()) {
-                    text.append('\n').append(when);
-                    if (!when.isEmpty() && !c.xs.isEmpty()) text.append(" · ");
-                    if (!c.xs.isEmpty()) text.append(c.xs).append(" 学时");
+                    StringBuilder text = new StringBuilder(c.name);
+                    if (!when.isEmpty() || !c.xs.isEmpty()) {
+                        text.append('\n').append(when);
+                        if (!when.isEmpty() && !c.xs.isEmpty()) text.append(" · ");
+                        if (!c.xs.isEmpty()) text.append(c.xs).append(" 学时");
+                    }
+                    if (!post(nm, ctx, c.acid + "·" + c.kind, c.acid, title, text.toString())) {
+                        failed.add(c.acid);
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "notify one failed", e);
+                    failed.add(c.acid);
                 }
-                post(nm, ctx, c.acid + "·" + c.kind, c.acid, title, text.toString());
             }
 
             if (push.size() > n) {
-                post(nm, ctx, "more", "", "还有 " + (push.size() - n) + " 个新活动",
+                boolean ok = post(nm, ctx, "more", "", "还有 " + (push.size() - n) + " 个新活动",
                     "打开 App 就能看到完整的可报名列表");
+                if (!ok) {
+                    for (int i = n; i < push.size(); i++) failed.add(push.get(i).acid);
+                }
             }
         } catch (Exception e) {
             Log.w(TAG, "notify failed", e);
+            for (Cand c : push) failed.add(c.acid);
         }
+        return failed;
     }
 
     private static String join(String a, String b) {
         return b == null || b.isEmpty() ? a : a + " · " + b;
     }
 
-    private static void post(NotificationManager nm, Context ctx, String tag, String acid,
-                             String title, String text) {
-        Intent open = new Intent(ctx, MainActivity.class);
-        open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        if (acid != null && !acid.isEmpty()) open.putExtra("acid", acid);
-        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) piFlags |= PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent pi = PendingIntent.getActivity(ctx, tag.hashCode(), open, piFlags);
+    private static boolean post(NotificationManager nm, Context ctx, String tag, String acid,
+                                String title, String text) {
+        try {
+            Intent open = new Intent(ctx, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            if (acid != null && !acid.isEmpty()) open.putExtra("acid", acid);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent pi = PendingIntent.getActivity(ctx, tag.hashCode(), open, piFlags);
 
-        NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_erke)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
-            .setAutoCancel(true)
-            // 以下几条都是为了让它在顶部横幅弹出，而不是只静静躺在通知栏：
-            // CATEGORY_MESSAGE 会被系统当作"消息类"，多数 ROM 更愿意弹横幅；
-            // 声音/震动交给渠道，但旧系统（Android 8 以下）只认 defaults
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setWhen(System.currentTimeMillis())
-            .setShowWhen(true)
-            .setContentIntent(pi);
+            NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_erke)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                // 以下几条都是为了让它在顶部横幅弹出，而不是只静静躺在通知栏：
+                // CATEGORY_MESSAGE 会被系统当作"消息类"，多数 ROM 更愿意弹横幅；
+                // 声音/震动交给渠道，但旧系统（Android 8 以下）只认 defaults
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+                .setContentIntent(pi);
 
-        nm.notify(tag.hashCode(), b.build());
+            nm.notify(tag.hashCode(), b.build());
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "post failed", e);
+            return false;
+        }
     }
 
     /* ---------------- 存储 ---------------- */
@@ -643,12 +766,24 @@ public class NewActReceiver extends BroadcastReceiver {
     }
 
     private static void saveSnap(SharedPreferences sp, String seenKey, String fkKey,
-                                 String fk, List<Cand> hits) {
+                                 String fk, List<Cand> hits, JSONObject old, Set<String> keepOldFor) {
         try {
             JSONObject out = new JSONObject();
             int i = 0;
+            // 先把通知失败/未发出的旧条目保住，避免被数量上限截掉
+            if (old != null && keepOldFor != null) {
+                for (String acid : keepOldFor) {
+                    if (i >= SNAP_LIMIT) break;
+                    JSONObject prev = old.optJSONObject(acid);
+                    if (prev != null) {
+                        out.put(acid, prev);
+                        i++;
+                    }
+                }
+            }
             for (Cand c : hits) {
-                if (i++ >= SNAP_LIMIT) break;
+                if (i >= SNAP_LIMIT) break;
+                if (keepOldFor != null && keepOldFor.contains(c.acid)) continue;
                 JSONObject o = new JSONObject();
                 o.put("n", c.name);
                 o.put("lv", c.level);
@@ -657,6 +792,7 @@ public class NewActReceiver extends BroadcastReceiver {
                 o.put("xs", c.xs);
                 o.put("st", c.state);
                 out.put(c.acid, o);
+                i++;
             }
             sp.edit().putString(seenKey, out.toString()).putString(fkKey, fk).apply();
         } catch (Exception ignored) {
@@ -664,14 +800,31 @@ public class NewActReceiver extends BroadcastReceiver {
         }
     }
 
-    /** 检查结果单独存，避免 configure() 重写 cfg 时把诊断信息冲掉 */
-    private static void saveState(Context ctx, int found, String msg) {
+    /** 检查结果单独存，避免 configure() 重写 cfg 时把诊断信息冲掉；顺带留最近 10 条记录 */
+    private static void saveState(Context ctx, int found, int total, String msg, boolean needLogin) {
         try {
-            JSONObject st = new JSONObject();
-            st.put("lastAt", System.currentTimeMillis());
-            st.put("lastFound", found);
+            SharedPreferences sp = NewActPlugin.prefs(ctx);
+            JSONObject st = loadStateObject(sp);
+            if (st == null) st = new JSONObject();
+            long now = System.currentTimeMillis();
+            st.put("lastAt", now);
+            st.put("lastFound", Math.max(0, found));
+            st.put("lastTotal", Math.max(0, total));
             st.put("lastMsg", msg == null ? "" : msg);
-            NewActPlugin.prefs(ctx).edit().putString(NewActPlugin.STATE, st.toString()).apply();
+            st.put("needLogin", needLogin);
+            JSONArray hist = st.optJSONArray("history");
+            JSONArray out = new JSONArray();
+            JSONObject item = new JSONObject();
+            item.put("at", now);
+            item.put("found", Math.max(0, found));
+            item.put("total", Math.max(0, total));
+            item.put("msg", msg == null ? "" : msg);
+            out.put(item);
+            if (hist != null) {
+                for (int i = 0; i < hist.length() && out.length() < HISTORY_LIMIT; i++) out.put(hist.opt(i));
+            }
+            st.put("history", out);
+            sp.edit().putString(NewActPlugin.STATE, st.toString()).apply();
         } catch (Exception ignored) {
             // 只是诊断信息
         }
@@ -688,6 +841,46 @@ public class NewActReceiver extends BroadcastReceiver {
     private static final class Page {
         List<JSONObject> items;
         String err = "";
+    }
+
+    /** 一路列表的翻页结果；items==null 表示第一页就失败，complete=false 表示中途失败/超时 */
+    private static final class Fetched {
+        List<JSONObject> items;
+        String err = "";
+        boolean complete;
+    }
+
+    /**
+     * 往后翻页直到返回不足一页/空页。服务端每页约 50 条，单页 8 秒连接、12 秒读取；
+     * 用总预算 deadline 限制广播接收器里的总耗时，拿不全时由调用方用旧快照补位。
+     */
+    private static Fetched fetchPages(String uid, String cookie, int type, int maxPages, long deadline) {
+        Fetched out = new Fetched();
+        List<JSONObject> all = new ArrayList<>();
+        for (int page = 0; page < maxPages; page++) {
+            if (System.currentTimeMillis() > deadline) {
+                out.err = "检查超时";
+                out.items = page == 0 ? null : all;
+                out.complete = false;
+                return out;
+            }
+            Page p = fetch(url(uid, type, page), cookie);
+            if (p.items == null) {
+                out.err = p.err;
+                out.items = page == 0 ? null : all;
+                out.complete = false;
+                return out;
+            }
+            all.addAll(p.items);
+            if (p.items.isEmpty() || p.items.size() < PAGE_SIZE) {
+                out.items = all;
+                out.complete = true;
+                return out;
+            }
+        }
+        out.items = all;
+        out.complete = true;
+        return out;
     }
 
     private static Page fetch(String url, String cookie) {
@@ -709,8 +902,15 @@ public class NewActReceiver extends BroadcastReceiver {
         }
         try {
             JSONObject json = new JSONObject(t);
-            if (json.optInt("code", -1) != 200) {
-                p.err = "接口返回异常";
+            int code = json.optInt("code", -1);
+            if (code != 200) {
+                String m = s(json, "msg");
+                // 会话失效在二课接口里常见形态：HTTP 200 + {"code":500,"msg":"操作受限，请联系管理员"}
+                if (code == 401 || code == 403 || isSessionMsg(m)) {
+                    p.err = "登录已失效";
+                } else {
+                    p.err = m.isEmpty() ? "接口返回异常" : "接口返回异常：" + m;
+                }
                 return p;
             }
             List<JSONObject> out = new ArrayList<>();
@@ -783,6 +983,19 @@ public class NewActReceiver extends BroadcastReceiver {
     }
 
     /* ---------------- 小工具 ---------------- */
+
+    /** 接口文案像不像"会话失效"；与前端 client.ts 的 SESSION_MSG 同口径（宁宽勿窄） */
+    private static boolean isSessionMsg(String m) {
+        if (m == null || m.isEmpty()) return false;
+        String[] keys = {
+            "操作受限", "联系管理员", "重新登录", "重新登陆", "账号异常", "登录已过期",
+            "未登录", "请登录", "登录超时", "会话失效", "会话过期", "会话超时", "登录已失效"
+        };
+        for (String k : keys) {
+            if (m.contains(k)) return true;
+        }
+        return false;
+    }
 
     /**
      * 安全取字符串：JSON null / 字面量"null" / 缺字段 一律当空串。
