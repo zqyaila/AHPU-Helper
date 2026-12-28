@@ -202,6 +202,8 @@ interface SilentOut {
   cookie: string
   /** 认证中心已经停在登录表单上：再静默多少次都没用，必须人工登录 */
   needHuman: boolean
+  /** 网络/窗口超时等暂时性失败：不能当成原有登录态真的失效，更不能清理认证状态 */
+  transient: boolean
 }
 
 /** 跑一次静默登录，拿到原始结果（不判断账号）
@@ -215,13 +217,16 @@ async function silentRaw(target: string, expectXh: string): Promise<SilentOut> {
     const r = await CasLogin.silent({ uid: target, expectXh })
     const uid = r?.uid ? String(r.uid).trim() : ''
     const cookie = r?.cookie ? String(r.cookie).trim() : ''
-    if (!uid || !cookie) return { uid: '', cookie: '', needHuman: false }
-    return { uid, cookie, needHuman: false }
+    if (!uid || !cookie) return { uid: '', cookie: '', needHuman: false, transient: false }
+    return { uid, cookie, needHuman: false, transient: false }
   } catch (e: any) {
     const m = String(e?.message || '')
     // 原生侧的这几种结论再跑一次静默也不会有别的结果，直接交给可见窗口：
     //   认证中心需要重新登录 / 要滑块验证 / 保存的密码不正确 / 自动登录没有成功
-    return { uid: '', cookie: '', needHuman: /需要重新登录|需要人工|密码|滑块|自动登录/.test(m) }
+    const needHuman = /需要重新登录|需要人工|密码|滑块|自动登录/.test(m)
+    // 网络/超时/窗口没响应不等于登录态失效：保留原认证状态，不清理、不弹窗口
+    const transient = !needHuman && /连不上|网络|超时|timeout|无法启动|没有响应|已有登录窗口|未响应/i.test(m)
+    return { uid: '', cookie: '', needHuman, transient }
   }
 }
 
@@ -467,12 +472,18 @@ export async function reloginFor(
             ? `认证中心里是另一个账号（${shortId(got.uid)}）的会话，当前账号需要单独登录一次`
             : got.needHuman
               ? '认证中心的会话已过期，需要手动登录一次'
-              : '静默登录没有拿到会话'
+              : got.transient
+                ? '登录服务暂时没有响应（网络或登录窗口暂未就绪），已保留原登录状态，请稍后重试'
+                : '静默登录没有拿到会话'
         )
       }
-      // needHuman 说明认证中心已经停在登录表单上了（没有有效 CASTGC），
-      // 不存在「被放行成上一个人」的风险，就不用再花时间清会话，直接开窗口。
-      return await visibleLogin(target, !got.needHuman, opts.force === true)
+      // 暂时性失败（网络/超时/窗口未响应）：不清理认证状态、不弹登录窗口，让用户稍后重试
+      if (got.transient) {
+        return fail(target, '登录服务暂时没有响应（网络或登录窗口暂未就绪），已保留原登录状态，请稍后重试')
+      }
+      // 只有确实看到「另一个账号的会话」时才清认证状态；
+      // needHuman/未知情况先不清，避免把还能用的 CASTGC 清掉。
+      return await visibleLogin(target, !!got.uid, opts.force === true)
     } finally {
       inflightByTarget.delete(target)
     }

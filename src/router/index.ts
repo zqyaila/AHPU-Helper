@@ -7,6 +7,7 @@ import { activeModules } from '@/core/module/registry'
 import { firstTabPath } from '@/store/tabOrder'
 import { isTabVisible } from '@/core/module/prefs'
 import { multiUser } from '@/env'
+import { IS_DEV_EDITION } from '@/edition'
 
 const routes: RouteRecordRaw[] = [
   /**
@@ -28,6 +29,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/orgs', component: () => import('@/views/Orgs.vue'), meta: { tab: false } },
   { path: '/org/:zzbh', component: () => import('@/views/OrgDetail.vue'), meta: { tab: false } },
   { path: '/my', component: () => import('@/views/MyActivities.vue'), meta: { tab: false } },
+  { path: '/session-health', component: () => import('@/views/SessionHealth.vue'), meta: { tab: false, devOnly: true } },
   { path: '/evaluate/:acid', component: () => import('@/views/Evaluate.vue'), meta: { tab: false } },
   // 签到码墙只在网页版存在：App 里没有这个入口，误入就退回首页
   { path: '/codes', component: () => import('@/views/SignCodes.vue'), meta: { public: true, tab: false, webOnly: true } }
@@ -54,6 +56,11 @@ const TAB_PATH_KEYS: Record<string, string> = {
 }
 
 router.beforeEach((to) => {
+  // dev 专属页面（登录健康中心）：正式包不允许进入
+  if (to.meta.devOnly && !IS_DEV_EDITION) {
+    return { path: firstTabPath(), replace: true }
+  }
+
   // 签到码墙是网页专属页面：App 里既没有入口也不该有内容
   if (to.meta.webOnly && Capacitor.isNativePlatform()) {
     return { path: isLoggedIn.value ? firstTabPath() : '/login' }

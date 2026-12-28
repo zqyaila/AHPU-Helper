@@ -13,6 +13,7 @@ import { checkUpdate, updatePrompt } from '@/updatePrompt'
 
 import pkg from '../../package.json'
 import { clearAllCampus } from '@/store/campus'
+import { cancelAllPreReminders } from '@/core/preReminder'
 
 const router = useRouter()
 const APP_VERSION = pkg.version
@@ -100,6 +101,7 @@ async function logout() {
   }
   // 清掉所有账号的教务/请假凭据与课表、宿舍定位等缓存，避免退出后仍留在本机
   clearAllCampus()
+  void cancelAllPreReminders()
   localStorage.removeItem('erke.current.v1')
   location.reload()
 }

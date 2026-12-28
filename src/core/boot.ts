@@ -13,6 +13,7 @@ import { initTabOrder } from '@/store/tabOrder'
 import { ensureChannel } from '@/notify'
 import { installNewPush } from '@/newPush'
 import { installDeepLink } from '@/deepLink'
+import { installPreReminders } from '@/core/preReminder'
 import '@/core/theme/tokens.css'
 import '@/styles/global.css'
 
@@ -25,6 +26,7 @@ export async function boot(): Promise<void> {
   // 模块 boot 完成后再挂这些依赖运行环境的后台能力
   ensureChannel().catch(() => {})
   installNewPush()
+  installPreReminders()
   installDeepLink()
 
   createApp(App).use(router).mount('#app')

@@ -77,6 +77,10 @@ public class NewActPlugin extends Plugin {
         JSONObject oldCfg = loadConfig(getContext());
         boolean wasOn = oldCfg != null && oldCfg.optBoolean("on", false);
         int oldMinutes = oldCfg != null ? oldCfg.optInt("minutes", 30) : -1;
+        String oldUid = oldCfg == null ? "" : str(oldCfg.optString("uid", ""));
+        String oldCookie = oldCfg == null ? "" : str(oldCfg.optString("cookie", ""));
+        // 账号或 cookie 变了（切号/重新认证成功）才清除暂停状态并重新绑定会话门
+        boolean authChanged = !wasOn || oldCfg == null || !oldUid.equals(uid) || !oldCookie.equals(cookie);
 
         try {
             JSONObject cfg = new JSONObject();
@@ -97,10 +101,13 @@ public class NewActPlugin extends Plugin {
             return;
         }
 
-        final Context ctx = getContext();
+        final Context ctx = getContext().getApplicationContext();
         if (on) {
             // 先把渠道建出来：设置页要能立刻读到它的真实等级（横幅开没开）
             NewActReceiver.ensureChannel(ctx);
+            if (authChanged) NewActReceiver.clearPaused(ctx);
+            // 同一份 uid+cookie 不会重复 bind（避免每轮检查前重置暂停/并发状态）
+            NewActReceiver.bindSession(ctx, uid, cookie);
             // 只有开关状态/间隔变化、之前没排过、或已排的时间已经过期时才重排；
             // 单纯同步筛选条件、刷新 cookie 不应把原定闹钟往后推
             long nextAt = prefs(ctx).getLong(NEXT_AT, 0L);
@@ -118,6 +125,8 @@ public class NewActPlugin extends Plugin {
             }
         } else {
             cancel(ctx);
+            NewActReceiver.logoutSession();
+            NewActReceiver.clearPaused(ctx);
         }
         call.resolve();
     }
@@ -134,6 +143,7 @@ public class NewActPlugin extends Plugin {
             int total = 0;
             boolean ok = false;
             boolean needLogin = false;
+            String status = "RETRY_LATER";
             String msg = "";
             try {
                 NewActReceiver.Result r = NewActReceiver.runCheck(ctx);
@@ -141,6 +151,7 @@ public class NewActPlugin extends Plugin {
                 total = r.total;
                 ok = r.ok;
                 needLogin = r.needLogin;
+                status = r.status;
                 msg = r.msg;
             } catch (Exception e) {
                 msg = "检查失败: " + e.getMessage();
@@ -150,6 +161,7 @@ public class NewActPlugin extends Plugin {
             ret.put("total", total);
             ret.put("ok", ok);
             ret.put("needLogin", needLogin);
+            ret.put("status", status);
             ret.put("msg", msg);
             call.resolve(ret);
         }).start();
@@ -238,10 +250,19 @@ public class NewActPlugin extends Plugin {
             JSONObject st = raw == null ? null : new JSONObject(raw);
             if (st != null) {
                 ret.put("lastAt", st.optLong("lastAt", 0));
+                ret.put("lastStatus", st.optString("lastStatus", ""));
                 ret.put("lastFound", st.optInt("lastFound", 0));
                 ret.put("lastTotal", st.optInt("lastTotal", 0));
                 ret.put("lastMsg", st.optString("lastMsg", ""));
                 ret.put("needLogin", st.optBoolean("needLogin", false));
+                ret.put("pausedStatus", st.optString("pausedStatus", ""));
+                ret.put("failCount", st.optInt("failCount", 0));
+                ret.put("lastSuccessAt", st.optLong("lastSuccessAt", 0));
+                ret.put("lastRenewAt", st.optLong("lastRenewAt", 0));
+                ret.put("lastRenewMsg", st.optString("lastRenewMsg", ""));
+                ret.put("lastProbeAt", st.optLong("lastProbeAt", 0));
+                ret.put("lastProbeStatus", st.optString("lastProbeStatus", ""));
+                ret.put("lastProbeMsg", st.optString("lastProbeMsg", ""));
                 JSArray hist = new JSArray();
                 JSONArray arr = st.optJSONArray("history");
                 if (arr != null) {
@@ -250,6 +271,7 @@ public class NewActPlugin extends Plugin {
                         if (h == null) continue;
                         JSObject o = new JSObject();
                         o.put("at", h.optLong("at", 0));
+                        o.put("status", h.optString("status", ""));
                         o.put("found", h.optInt("found", 0));
                         o.put("total", h.optInt("total", 0));
                         o.put("msg", h.optString("msg", ""));
@@ -262,6 +284,27 @@ public class NewActPlugin extends Plugin {
             // 诊断信息读不出来不影响配置
         }
         call.resolve(ret);
+    }
+
+    /** 用户重新认证成功后主动解除暂停并重建会话门（由前端「重新登录恢复」调用） */
+    @PluginMethod
+    public void resume(PluginCall call) {
+        NewActReceiver.resetSession(getContext().getApplicationContext());
+        call.resolve();
+    }
+
+    /** 登录健康中心：单页只读探测当前登录状态（不改快照、不发通知） */
+    @PluginMethod
+    public void probe(final PluginCall call) {
+        final Context ctx = getContext().getApplicationContext();
+        new Thread(() -> {
+            JSONObject r = NewActReceiver.probeSession(ctx);
+            JSObject ret = new JSObject();
+            ret.put("status", r.optString("status", "RETRY_LATER"));
+            ret.put("msg", r.optString("msg", ""));
+            ret.put("at", r.optLong("at", System.currentTimeMillis()));
+            call.resolve(ret);
+        }).start();
     }
 
     /** 发送一条测试通知（设置页按钮用） */

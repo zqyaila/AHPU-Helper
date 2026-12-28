@@ -27,12 +27,13 @@ import { extractColleges, knownOrgNames } from '@/data/colleges'
 import { levelFilterCount } from '@/api/filter'
 import type { FilterGroupKey } from '@/api/types'
 import { filterMeta } from '@/store/filterMeta'
-import { ensureChannel, pendingList as fetchPending, type PendingItem } from '@/notify'
+import { ensureChannel, ensurePermission, pendingList as fetchPending, type PendingItem } from '@/notify'
 import { checkUpdate } from '@/updatePrompt'
 import { showConfirm } from '@/core/ui/dialog'
 import { credSupported, readCreds, setRememberCred, clearAllCreds, forgetCred } from '@/loginCreds'
 import type { CredEntry } from '@/loginCreds'
 import pkg from '../../package.json'
+import { IS_DEV_EDITION } from '@/edition'
 
 const router = useRouter()
 const APP_VERSION = pkg.version
@@ -146,7 +147,7 @@ const pushHistory = computed(() => (pushStatus.value?.history || []).slice(0, 6)
 const pushLastIsBad = computed(() => {
   const m = pushStatus.value?.lastMsg || ''
   if (!m) return false
-  return /失败|失效|权限|关闭|网络|异常|超时|未开|保留/.test(m)
+  return /失败|失效|权限|关闭|网络|异常|超时|未开|保留|暂停/.test(m)
 })
 
 async function doCheckNew() {
@@ -155,13 +156,20 @@ async function doCheckNew() {
   newPushMsg.value = ''
   try {
     const r = await checkNewNow(true)
-    const base = r.ok ? (r.found ? `新 ${r.found} 个` : r.msg || '暂无新的') : r.msg
-    newPushMsg.value = r.recovered ? `已自动恢复登录 · ${base}` : base
+    newPushMsg.value = r.ok ? (r.found ? `新 ${r.found} 个` : r.msg || '暂无新的') : r.msg
   } finally {
     checkingNew.value = false
     refreshChannel()
     refreshPushStatus()
     setTimeout(() => (newPushMsg.value = ''), 7000)
+  }
+}
+
+async function onPreRemindToggle(e: Event) {
+  const on = (e.target as HTMLInputElement).checked
+  if (on) {
+    await ensurePermission().catch(() => false)
+    refreshPerm()
   }
 }
 
@@ -937,6 +945,24 @@ async function doReset() {
         </p>
       </section>
 
+      <!-- 活动开放本地预提醒 -->
+      <section class="card sec">
+        <div class="sec-hd">
+          <h2>活动开放本地预提醒</h2>
+          <label class="switch">
+            <input v-model="settings.preRemind" type="checkbox" @change="onPreRemindToggle" />
+            <span class="slider" />
+          </label>
+        </div>
+        <p class="sec-desc">
+          正常同步到带明确「报名开始时间」的活动后，在预计开放报名前 5 分钟本地提醒一次（最多同时保留 20 条、7 天内）。
+          这些提醒已经写入系统，即使之后二课登录过期、后台拉不到新列表也照样会响。
+        </p>
+        <p class="sec-desc">
+          提醒文案会标明「按上次同步信息，预计开放」，不代表实时余位或临时取消；断线期间新发布的活动仍需重新同步后才能纳入。
+        </p>
+      </section>
+
       </template>
 
       <template v-if="activeGroup === 'account'">
@@ -1045,6 +1071,16 @@ async function doReset() {
       </template>
 
       <template v-if="activeGroup === 'data'">
+      <section v-if="IS_DEV_EDITION" class="card sec">
+        <div class="sec-hd">
+          <h2>登录健康中心</h2>
+        </div>
+        <p class="sec-desc">仅 dev 版：查看二课登录 / 统一认证 / 后台检查 / 续期状态，并可手动探测与恢复登录。</p>
+        <button class="link-row" @click="router.push('/session-health')">
+          <span>打开登录健康中心</span>
+          <span class="arrow">›</span>
+        </button>
+      </section>
       <section class="card sec">
         <button class="link-row" :disabled="checking" @click="doCheckUpdate">
           <span>检查更新</span>

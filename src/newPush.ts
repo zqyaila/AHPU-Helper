@@ -119,8 +119,21 @@ export async function sync(): Promise<void> {
 
 let lastCheckAt = 0
 
+export type PushCheckStatus =
+  | 'OK'
+  | 'RENEWED'
+  | 'RETRY_LATER'
+  | 'FORBIDDEN'
+  | 'NEED_LOGIN'
+  | 'WRONG_ACCOUNT'
+  | 'SIGNED_OUT'
+  | 'IN_PROGRESS'
+  | 'DISCARDED'
+  | 'UNKNOWN'
+
 export interface PushHistoryItem {
   at: number
+  status: string
   found: number
   total: number
   msg: string
@@ -130,11 +143,20 @@ export interface PushStatus {
   on: boolean
   minutes: number
   lastAt: number
+  lastStatus: string
   lastFound: number
   lastTotal: number
   lastMsg: string
-  /** 后台最近一次检查发现登录失效（需要重新登录后才会继续推送） */
+  /** 后台最近一次检查确认需要重新登录/身份不一致（已暂停，等用户重新认证） */
   needLogin: boolean
+  pausedStatus: string
+  failCount: number
+  lastSuccessAt: number
+  lastRenewAt: number
+  lastRenewMsg: string
+  lastProbeAt: number
+  lastProbeStatus: string
+  lastProbeMsg: string
   /** 下一次已排好的后台检查时间（毫秒时间戳，0=未安排） */
   nextAt: number
   history: PushHistoryItem[]
@@ -148,6 +170,7 @@ export async function pushState(): Promise<PushStatus | null> {
     const rawHist = Array.isArray(r?.history) ? r.history : []
     const history: PushHistoryItem[] = rawHist.map((h: any) => ({
       at: Number(h?.at) || 0,
+      status: String(h?.status || ''),
       found: Number(h?.found) || 0,
       total: Number(h?.total) || 0,
       msg: String(h?.msg || '')
@@ -156,10 +179,19 @@ export async function pushState(): Promise<PushStatus | null> {
       on: r?.on !== false,
       minutes: Number(r?.minutes) || 30,
       lastAt: Number(r?.lastAt) || 0,
+      lastStatus: String(r?.lastStatus || ''),
       lastFound: Number(r?.lastFound) || 0,
       lastTotal: Number(r?.lastTotal) || 0,
       lastMsg: String(r?.lastMsg || ''),
       needLogin: !!r?.needLogin,
+      pausedStatus: String(r?.pausedStatus || ''),
+      failCount: Number(r?.failCount) || 0,
+      lastSuccessAt: Number(r?.lastSuccessAt) || 0,
+      lastRenewAt: Number(r?.lastRenewAt) || 0,
+      lastRenewMsg: String(r?.lastRenewMsg || ''),
+      lastProbeAt: Number(r?.lastProbeAt) || 0,
+      lastProbeStatus: String(r?.lastProbeStatus || ''),
+      lastProbeMsg: String(r?.lastProbeMsg || ''),
       nextAt: Number(r?.nextAt) || 0,
       history
     }
@@ -168,92 +200,126 @@ export async function pushState(): Promise<PushStatus | null> {
   }
 }
 
+export function statusMsg(status: string, msg?: string): string {
+  if (msg) return msg
+  switch (status) {
+    case 'OK':
+    case 'RENEWED':
+      return '检查完成'
+    case 'RETRY_LATER':
+      return '网络暂时不可用，保留上次结果，稍后重试'
+    case 'FORBIDDEN':
+      return '当前账号无权访问活动列表'
+    case 'NEED_LOGIN':
+      return '活动提醒已暂停，请重新登录后恢复'
+    case 'WRONG_ACCOUNT':
+      return '续期后的账号不一致，已暂停；请重新登录后恢复'
+    case 'SIGNED_OUT':
+      return '尚未登录或推送未开启'
+    case 'IN_PROGRESS':
+      return '已有检查正在进行'
+    case 'DISCARDED':
+      return '账号已切换，已忽略旧结果'
+    default:
+      return '未能确认检查结果'
+  }
+}
+
 async function runNativeCheck(): Promise<any> {
   try {
     return await NewAct.checkNow()
   } catch (e: any) {
-    return { ok: false, found: 0, msg: e?.message || '检查失败' }
+    return { ok: false, found: 0, status: 'RETRY_LATER', msg: e?.message || '检查失败' }
   }
+}
+
+function normalizeStatus(r: any): PushCheckStatus {
+  const s = String(r?.status || '')
+  if (s) return s as PushCheckStatus
+  // 兼容旧原生包：只有 ok / needLogin / msg
+  if (r?.needLogin) return 'NEED_LOGIN'
+  if (r?.ok === true) return 'OK'
+  return 'RETRY_LATER'
 }
 
 export interface CheckResult {
   ok: boolean
   found: number
   msg: string
-  /** 本次检查发现后台登录已失效 */
+  /** 原生结构化结果：OK / RENEWED / RETRY_LATER / FORBIDDEN / NEED_LOGIN ... */
+  status: PushCheckStatus
   needLogin?: boolean
-  /** 本次检查过程中自动恢复了登录 */
-  recovered?: boolean
 }
 
 /**
- * 检查一次。
- * `force` 用于用户主动点"立即检查"；回前台自动触发时做 2 分钟节流，
- * 免得用户在几个页面间来回切就把接口刷爆。
- *
- * 后台检查发现登录失效时：用户主动点会允许弹一次登录窗口完成恢复；
- * 自动触发（回前台/定时）只尝试静默登录，不打扰用户；恢复后立刻下发新 cookie 并重查。
+ * 检查一次。前后台都走原生同一个会话门（ActivitySession），这里不再自动启动 WebView 续登录：
+ * 页面不可见时的无交互续期必须由学校正式授权接口提供；当前学校 CAS 未提供，
+ * 明确失效时原生返回 NEED_LOGIN 并暂停，提示用户点「重新登录恢复」处理。
+ * `force` 用于用户主动点"立即检查"；自动触发做 2 分钟节流。
  */
 export async function checkNow(force = false): Promise<CheckResult> {
-  if (!NATIVE) return { ok: false, found: 0, msg: '仅 App 内可用' }
+  if (!NATIVE) return { ok: false, found: 0, msg: '仅 App 内可用', status: 'SIGNED_OUT' }
   if (!force && Date.now() - lastCheckAt < 120_000) {
-    return { ok: true, found: 0, msg: '刚刚检查过' }
+    return { ok: true, found: 0, msg: '刚刚检查过', status: 'OK' }
   }
   // 用户主动点：申请一次通知权限；即使拒绝也继续，让原生把「权限没开」和待通知的活动记下来
   if (force) await ensurePermission().catch(() => false)
   lastCheckAt = Date.now()
   await sync()
-
-  const uid = currentAccount.value?.uid || ''
-  const visible = typeof document === 'undefined' || document.visibilityState === 'visible'
-  let recovered = false
-
-  // 原生上次已报告登录失效：先尝试静默续上（不弹窗），免得白跑一轮
-  if (uid && visible) {
-    const st = await pushState()
-    if (st?.needLogin) {
-      const rr = await reloginFor(uid, { force: true, interactive: false }).catch(() => null)
-      if (rr?.ok) {
-        recovered = true
-        await sync()
-      }
-    }
-  }
-
-  let r = await runNativeCheck()
-  if (uid && visible && (r?.needLogin || /登录已失效/.test(String(r?.msg || '')))) {
-    const rr = await reloginFor(uid, { force: true, interactive: force }).catch(() => null)
-    if (rr?.ok) {
-      recovered = true
-      await sync()
-      r = await runNativeCheck()
-    } else if (force) {
-      return {
-        ok: false,
-        found: 0,
-        msg: `登录已失效：${rr?.reason || '请重新登录'}`,
-        needLogin: true
-      }
-    }
-  }
-
-  const ok = r?.ok !== false && !r?.needLogin
+  const r = await runNativeCheck()
+  const status = normalizeStatus(r)
   const found = Number(r?.found) || 0
-  const msg = String(r?.msg || (ok ? '' : '检查失败'))
-  return { ok, found, msg, needLogin: !!r?.needLogin, recovered }
+  const ok = r?.ok !== false && !r?.needLogin && (status === 'OK' || status === 'RENEWED')
+  const msg = statusMsg(status, String(r?.msg || ''))
+  return {
+    ok,
+    found,
+    msg,
+    status,
+    needLogin: status === 'NEED_LOGIN' || status === 'WRONG_ACCOUNT'
+  }
 }
 
-/** 用户在设置页点「重新登录」恢复后台推送：允许弹可见登录窗口，成功后重查一次 */
-export async function repairPushSession(interactive = true): Promise<{ ok: boolean; msg: string }> {
+/** 用户主动点「重新登录恢复」：走学校登录页（CAS 还有会话时自动通过），成功后解除暂停并重查一次 */
+export async function repairPushSession(interactive = true): Promise<{ ok: boolean; msg: string; status?: PushCheckStatus }> {
   if (!NATIVE) return { ok: false, msg: '仅 App 内可用' }
   const uid = currentAccount.value?.uid || ''
   if (!uid) return { ok: false, msg: '还没有登录' }
   const rr = await reloginFor(uid, { force: true, interactive }).catch(() => null)
   if (!rr?.ok) return { ok: false, msg: rr?.reason || '重新登录失败' }
   await sync()
+  // 即使 cookie 字符串恰好没变，也显式解除暂停并重建会话门
+  try {
+    await NewAct.resume()
+  } catch {
+    /* 旧原生包没有 resume 时退回 configure 的效果 */
+  }
   const r = await runNativeCheck()
-  const msg = String(r?.msg || '')
-  return { ok: r?.ok !== false, msg: msg ? `已恢复登录 · ${msg}` : '登录已恢复' }
+  const status = normalizeStatus(r)
+  const ok = r?.ok !== false && !r?.needLogin && (status === 'OK' || status === 'RENEWED')
+  const msg = statusMsg(status, String(r?.msg || ''))
+  return { ok, status, msg: ok ? `已恢复登录 · ${msg}` : msg }
+}
+
+export interface ProbeResult {
+  status: PushCheckStatus
+  msg: string
+  at: number
+}
+
+/** 登录健康中心：单页只读探测当前登录状态（不改快照、不发通知） */
+export async function probePushSession(): Promise<ProbeResult | null> {
+  if (!NATIVE) return null
+  try {
+    const r = await NewAct.probe()
+    return {
+      status: normalizeStatus(r),
+      msg: String(r?.msg || ''),
+      at: Number(r?.at) || Date.now()
+    }
+  } catch {
+    return null
+  }
 }
 
 /** 发送一条测试通知（设置页按钮用） */
@@ -378,7 +444,7 @@ export function installNewPush() {
 
   // 冷启动也来一次：登录态是从本地恢复的，原生那边可能还没配置
   later(2500)
-  // 启动后补一次前台检查：若后台检查曾因登录失效停下，这一步会自动尝试恢复
+  // 启动后补一次前台检查（已暂停时原生直接返回 NEED_LOGIN，不重复联网）
   setTimeout(() => {
     if (newPush.on && document.visibilityState === 'visible') checkNow().catch(() => {})
   }, 3500)

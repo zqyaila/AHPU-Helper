@@ -22,7 +22,8 @@ export function freshSettings(): AppSettings {
     notifyActStart: true,
     enrolLeadMinutes: 10,
     actLeadMinutes: 60,
-    filterEnabled: true
+    filterEnabled: true,
+    preRemind: false
   }
 }
 
@@ -54,7 +55,8 @@ function load(): AppSettings {
       'notifyActStart',
       'enrolLeadMinutes',
       'actLeadMinutes',
-      'filterEnabled'
+      'filterEnabled',
+      'preRemind'
     ] as const) {
       if (o[k] !== undefined) (out as any)[k] = o[k]
     }

@@ -137,4 +137,6 @@ export interface AppSettings {
   actLeadMinutes: number
   /** 列表是否启用筛选 */
   filterEnabled: boolean
+  /** 活动开放本地预提醒（独立于登录，按上次同步信息预计开放报名） */
+  preRemind: boolean
 }

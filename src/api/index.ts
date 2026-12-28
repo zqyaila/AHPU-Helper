@@ -1,5 +1,6 @@
 import { req } from './client'
 import { rememberFilterMeta } from '@/store/filterMeta'
+import { ingestActivitiesForPreRemind } from '@/core/preReminder'
 export { filterActivities, levelFilterCount, emptyFilters, emptyLevelFilter, LEVEL_LABELS, groupOfLevel } from './filter'
 import { currentCookie, currentUid } from '@/store/account'
 import type { Activity, ActivityDetail, ApiResp, AppSettings } from './types'
@@ -38,6 +39,8 @@ export async function getActivities(type: ListType, pageIndex = 0, hdxs = 10): P
   const list = resp.data || []
   // 顺手收集筛选选项：校级主办单位（高级筛选的排除名单选项）
   rememberFilterMeta(list)
+  // 有明确报名开始时间的活动顺手排本地预提醒（独立于登录状态）
+  ingestActivitiesForPreRemind(list)
   return list
 }
 

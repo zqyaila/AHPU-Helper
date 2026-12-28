@@ -18,9 +18,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -83,20 +86,57 @@ public class NewActReceiver extends BroadcastReceiver {
     /** 翻页总时间预算，广播接收器不能无限跑 */
     private static final long PAGES_BUDGET_MS = 25_000L;
     /** 推送历史保留最近多少条 */
-    private static final int HISTORY_LIMIT = 10;
+    private static final int HISTORY_LIMIT = 30;
     /** 建基线时"多新才算新"：最近 2 小时发布的仍然推 */
     private static final long FRESH_MS = 2 * 3600_000L;
 
     private static final Pattern COLLEGE = Pattern.compile("[\u4e00-\u9fa5]{2,10}学院");
 
-    /** 闹钟线程和前台"立即检查"可能同时进来，串行化避免互相覆盖快照 */
-    private static final Object LOCK = new Object();
+    /** 错误分类：只有明确的会话失效才算 Expired；权限、网络、接口异常各自归类 */
+    private static final int ERR_NONE = 0;
+    private static final int ERR_AUTH = 1;
+    private static final int ERR_DENIED = 2;
+    private static final int ERR_NETWORK = 3;
+    private static final int ERR_API = 4;
+    private static final int ERR_TIMEOUT = 5;
+
+    /** 前台/后台共用的会话门：并发只跑一份，切换账号丢弃旧结果，暂停态不反复请求 */
+    private static final ActivitySession<ScanData> GATE = new ActivitySession<>();
+    /** 只让一份检查（含后续快照/通知处理）执行；并发调用直接返回 IN_PROGRESS */
+    private static final ReentrantLock CHECK_LOCK = new ReentrantLock();
+    private static final Object SESSION_LOCK = new Object();
+    private static volatile String boundSig = "";
+    private static volatile PendingCommit pendingCommit;
+    private static volatile String lastReadError = "";
+    private static volatile boolean renewAttempted = false;
+
+    private static final class ScanData {
+        final List<Cand> hits;
+        final long at;
+        ScanData(List<Cand> hits, long at) {
+            this.hits = hits;
+            this.at = at;
+        }
+    }
+
+    private static final class PendingCommit {
+        final String subject;
+        final ActivitySession.Status status;
+        final ScanData data;
+        PendingCommit(String subject, ActivitySession.Status status, ScanData data) {
+            this.subject = subject;
+            this.status = status;
+            this.data = data;
+        }
+    }
 
     public static final class Result {
         public int found;
         public int total;
         public String msg = "";
-        /** 后台登录态失效：需要重新登录后重试 */
+        /** 结构化状态（ActivitySession.Status 名字） */
+        public String status = "OK";
+        /** 登录失效/身份不一致：暂停后台提醒，等用户重新认证 */
         public boolean needLogin;
         public boolean ok;
     }
@@ -137,8 +177,16 @@ public class NewActReceiver extends BroadcastReceiver {
     /* ---------------- 主流程 ---------------- */
 
     static Result runCheck(Context ctx) {
-        synchronized (LOCK) {
+        if (!CHECK_LOCK.tryLock()) {
+            Result r = new Result();
+            r.status = ActivitySession.Status.IN_PROGRESS.name();
+            r.msg = "已有检查正在进行";
+            return r;
+        }
+        try {
             return doCheck(ctx);
+        } finally {
+            CHECK_LOCK.unlock();
         }
     }
 
@@ -146,63 +194,203 @@ public class NewActReceiver extends BroadcastReceiver {
         Result res = new Result();
         JSONObject cfg = NewActPlugin.loadConfig(ctx);
         if (cfg == null) {
+            res.status = ActivitySession.Status.SIGNED_OUT.name();
             res.msg = "还没配置";
             return res;
         }
         String uid = s(cfg, "uid");
         String cookie = s(cfg, "cookie");
         if (!cfg.optBoolean("on", false) || uid.isEmpty() || cookie.isEmpty()) {
+            res.status = ActivitySession.Status.SIGNED_OUT.name();
             res.msg = "推送未开启";
             return res;
         }
 
-        long now = System.currentTimeMillis();
-        long deadline = now + PAGES_BUDGET_MS;
-
-        // 可报名（type=3）翻完整个列表；最新发布（type=0）翻前几页，用来发现"报名未开始"的活动
-        Fetched regF = fetchPages(uid, cookie, 3, MAX_REG_PAGES, deadline);
-        Fetched newF = fetchPages(uid, cookie, 0, MAX_NEW_PAGES, deadline);
-        List<JSONObject> reg = regF.items;
-        List<JSONObject> newest = newF.items;
-        boolean newestOk = newest != null;
-
-        if (reg == null && !newestOk) {
-            // 两路都拿不到：优先判断是不是会话失效，其次把具体网络/接口原因说清楚
-            boolean auth = "登录已失效".equals(regF.err) || "登录已失效".equals(newF.err);
-            String why = auth ? "登录已失效"
-                : !regF.err.isEmpty() ? regF.err
-                : !newF.err.isEmpty() ? newF.err : "网络不可用";
+        // 持久化的暂停状态：上次明确需要重新登录/身份不一致，不自动反复请求，等用户重新认证
+        JSONObject prevState = loadStateObject(NewActPlugin.prefs(ctx));
+        boolean pausedPrev = prevState != null && prevState.optBoolean("needLogin", false);
+        String pausedUid = prevState == null ? "" : prevState.optString("pausedUid", "");
+        if (pausedPrev && (pausedUid.isEmpty() || pausedUid.equals(uid))) {
+            String ps = prevState.optString("pausedStatus", "NEED_LOGIN");
+            if (!"WRONG_ACCOUNT".equals(ps)) ps = "NEED_LOGIN";
+            res.status = ps;
+            res.needLogin = true;
             res.ok = false;
-            res.msg = why;
-            res.needLogin = auth;
-            JSONObject prevState = loadStateObject(NewActPlugin.prefs(ctx));
-            boolean wasNeedLogin = prevState != null && prevState.optBoolean("needLogin", false);
-            saveState(ctx, 0, 0, why, auth);
-            if (auth) notifyAuthExpired(ctx, wasNeedLogin);
+            res.msg = "WRONG_ACCOUNT".equals(ps)
+                ? "续期后的账号不一致，已暂停；请重新登录后恢复"
+                : "活动提醒已暂停，请重新登录后恢复";
             return res;
         }
 
-        Map<String, Cand> cands = buildCandidates(reg, newest, now);
+        bindSession(ctx, uid, cookie);
+        pendingCommit = null;
+        lastReadError = "";
+        renewAttempted = false;
 
-        List<Cand> hits = new ArrayList<>();
-        for (Cand c : cands.values()) {
-            if (matched(c, cfg)) hits.add(c);
+        ActivitySession.Status st = GATE.check(SINK);
+        PendingCommit pc = pendingCommit;
+        pendingCommit = null;
+
+        res.status = st.name();
+        res.needLogin = st == ActivitySession.Status.NEED_LOGIN
+            || st == ActivitySession.Status.WRONG_ACCOUNT;
+        res.ok = st == ActivitySession.Status.OK || st == ActivitySession.Status.RENEWED;
+
+        if (st == ActivitySession.Status.IN_PROGRESS || st == ActivitySession.Status.DISCARDED) {
+            res.msg = messageFor(st, "");
+            return res;
         }
 
+        if (st == ActivitySession.Status.OK || st == ActivitySession.Status.RENEWED) {
+            if (pc != null && pc.data != null) {
+                applySuccess(ctx, cfg, uid, cookie, st, pc.data, res);
+            } else {
+                res.msg = messageFor(st, "");
+                saveState(ctx, st.name(), 0, 0, res.msg, false, false, uid);
+            }
+            return res;
+        }
+
+        // 失败分类：只有 NEED_LOGIN / WRONG_ACCOUNT 暂停并提示一次，其余保留旧快照稍后重试
+        String msg = messageFor(st, lastReadError);
+        res.msg = msg;
+        res.found = 0;
+        res.total = 0;
+        boolean pause = res.needLogin;
+        if (pause && !pausedPrev) {
+            notifyAuthExpired(ctx, st == ActivitySession.Status.WRONG_ACCOUNT);
+        }
+        saveState(ctx, st.name(), 0, 0, msg, pause, renewAttempted, uid);
+        return res;
+    }
+
+    private static final ActivitySession.Sink<ScanData> SINK =
+        new ActivitySession.Sink<ScanData>() {
+            @Override
+            public void commit(String subject, ActivitySession.Status status, ScanData data) {
+                pendingCommit = new PendingCommit(subject, status, data);
+            }
+        };
+
+    /** 只读数据源：拉两路列表、分类错误、按筛选命中；不做快照/通知/写操作 */
+    private static final class PushSource implements ActivitySession.Source<ScanData> {
+        private final Context app;
+        private final String uid;
+        private final String cookie;
+
+        PushSource(Context app, String uid, String cookie) {
+            this.app = app.getApplicationContext();
+            this.uid = uid;
+            this.cookie = cookie;
+        }
+
+        @Override
+        public String subject() {
+            return "yb:" + uid;
+        }
+
+        @Override
+        public ScanData readActivities() throws IOException {
+            JSONObject cfg = NewActPlugin.loadConfig(app);
+            if (cfg == null) throw fail(new IOException("推送未配置"));
+            if (!cfg.optBoolean("on", false)) throw fail(new IOException("推送未开启"));
+
+            long now = System.currentTimeMillis();
+            long deadline = now + PAGES_BUDGET_MS;
+            Fetched regF = fetchPages(uid, cookie, 3, MAX_REG_PAGES, deadline);
+            Fetched newF = fetchPages(uid, cookie, 0, MAX_NEW_PAGES, deadline);
+            // 任一列表不完整（超时/失败）都不参与快照对比，保留上一次完整结果
+            if (regF.items == null || !regF.complete) throw failureOf(regF);
+            if (newF.items == null || !newF.complete) throw failureOf(newF);
+
+            Map<String, Cand> cands = buildCandidates(regF.items, newF.items, now);
+            List<Cand> hits = new ArrayList<>();
+            for (Cand c : cands.values()) {
+                if (matched(c, cfg)) hits.add(c);
+            }
+            return new ScanData(hits, now);
+        }
+
+        @Override
+        public ActivitySession.Source<ScanData> renewAuthorized() throws IOException {
+            // 学校 CAS 未提供官方后台续期接口：不在这里弹 WebView、不伪造续期
+            renewAttempted = true;
+            throw new ActivitySession.UserRequired();
+        }
+    }
+
+    private static IOException fail(IOException e) {
+        lastReadError = e.getMessage() == null ? "" : e.getMessage();
+        return e;
+    }
+
+    private static IOException failureOf(Fetched f) {
+        String msg = f.err == null || f.err.isEmpty() ? "网络不可用" : f.err;
+        lastReadError = msg;
+        if (f.errKind == ERR_AUTH) return new ActivitySession.Expired();
+        if (f.errKind == ERR_DENIED) return new ActivitySession.Denied();
+        return new IOException(msg);
+    }
+
+    static void bindSession(Context ctx, String uid, String cookie) {
+        if (uid == null || uid.isEmpty() || cookie == null || cookie.isEmpty()) {
+            logoutSession();
+            return;
+        }
+        final Context app = ctx.getApplicationContext();
+        String sig = uid + "|" + cookie;
+        synchronized (SESSION_LOCK) {
+            if (sig.equals(boundSig)) return;
+            GATE.bind(new PushSource(app, uid, cookie));
+            boundSig = sig;
+        }
+    }
+
+    static void logoutSession() {
+        synchronized (SESSION_LOCK) {
+            GATE.logout();
+            boundSig = "";
+        }
+    }
+
+    /** 用户主动恢复（重新认证成功）：清暂停、重建会话门（即使 cookie 字符串恰好没变） */
+    static void resetSession(Context ctx) {
+        clearPaused(ctx);
+        logoutSession();
+        JSONObject cfg = NewActPlugin.loadConfig(ctx);
+        if (cfg != null && cfg.optBoolean("on", false)) {
+            String uid = s(cfg, "uid");
+            String cookie = s(cfg, "cookie");
+            if (!uid.isEmpty() && !cookie.isEmpty()) bindSession(ctx, uid, cookie);
+        }
+    }
+
+    /** 登录成功/切号/改用新 cookie 后清除暂停状态与失败计数（不抹掉历史记录） */
+    static void clearPaused(Context ctx) {
+        try {
+            SharedPreferences sp = NewActPlugin.prefs(ctx);
+            JSONObject st = loadStateObject(sp);
+            if (st == null) return;
+            st.put("needLogin", false);
+            st.put("pausedUid", "");
+            st.put("pausedStatus", "");
+            st.put("failCount", 0);
+            sp.edit().putString(NewActPlugin.STATE, st.toString()).apply();
+        } catch (Exception ignored) {
+            // 诊断信息写不进去不影响功能
+        }
+    }
+
+    private static void applySuccess(Context ctx, JSONObject cfg, String uid, String cookie,
+                                     ActivitySession.Status st, ScanData data, Result res) {
+        long now = data.at;
+        List<Cand> hits = data.hits;
+        SharedPreferences sp = NewActPlugin.prefs(ctx);
         String uidKey = "snap_" + uid;
         String fkKey = "fk_" + uid;
-        SharedPreferences sp = NewActPlugin.prefs(ctx);
         String fk = fingerprint(uid, cfg);
-
         JSONObject old = readSnap(sp, uidKey);
         boolean firstTime = old == null || !fk.equals(sp.getString(fkKey, ""));
-
-        // 某一路失败/没翻完整时，把上次快照里属于这一路的条目带过来，避免"这次没拿到"
-        // 被当成"这些活动都没了"、下一轮又全部重推
-        if (!firstTime) {
-            if (!regF.complete) restore(old, hits, "e");
-            if (!newF.complete) restore(old, hits, "u");
-        }
 
         // 差异：新增的可报名 / 新增的即将报名 / 从即将变成开始报名
         List<Cand> push = new ArrayList<>();
@@ -225,30 +413,28 @@ public class NewActReceiver extends BroadcastReceiver {
 
         res.total = hits.size();
         res.ok = true;
+        res.needLogin = false;
 
         if (push.isEmpty()) {
             saveSnap(sp, uidKey, fkKey, fk, hits, old, null);
             res.msg = summary(hits.size(), 0, firstTime);
-            saveState(ctx, 0, hits.size(), res.msg, false);
-            return res;
+            saveState(ctx, st.name(), 0, hits.size(), res.msg, false, false, uid);
+            return;
         }
 
-        // 通知发不出去（权限被关 / 渠道被关）时不要记账：这些活动继续留在旧快照之外，
-        // 下一轮仍会被当成新增，授权后自然补推
+        // 通知发不出去（权限被关 / 渠道被关）时不记账，下一轮仍会被当成新增，授权后补推
         ensureChannel(ctx);
         String blocked = notifyBlocker(ctx);
         if (!blocked.isEmpty()) {
             Set<String> keep = new HashSet<>();
             for (Cand c : push) keep.add(c.acid);
             saveSnap(sp, uidKey, fkKey, fk, hits, old, keep);
-            res.found = 0;
             res.msg = "有 " + push.size() + " 个新活动，但" + blocked + "，已保留待通知";
-            saveState(ctx, 0, hits.size(), res.msg, false);
-            return res;
+            saveState(ctx, st.name(), 0, hits.size(), res.msg, false, false, uid);
+            return;
         }
 
-        // 先发通知：只有真正提交成功的活动才写进快照（更新为新状态），
-        // 失败/未发出的保留旧快照（或干脆不写），下轮会再次进入 push 重试
+        // 先发通知：只有真正提交成功的活动才写进快照，失败的下轮重试
         Set<String> failed = notifyAll(ctx, uid, cookie, push);
         Set<String> keepOld = new HashSet<>();
         for (Cand c : push) {
@@ -266,8 +452,32 @@ public class NewActReceiver extends BroadcastReceiver {
         } else {
             res.msg = "新增 " + sent + " 个（" + failed.size() + " 个通知失败，已保留待重试）";
         }
-        saveState(ctx, res.found, hits.size(), res.msg, false);
-        return res;
+        saveState(ctx, st.name(), sent, hits.size(), res.msg, false, false, uid);
+    }
+
+    private static String messageFor(ActivitySession.Status st, String detail) {
+        switch (st) {
+            case OK:
+            case RENEWED:
+                return detail == null || detail.isEmpty() ? "检查完成" : detail;
+            case RETRY_LATER:
+                return detail == null || detail.isEmpty()
+                    ? "网络暂时不可用，保留上次结果，稍后重试" : detail;
+            case FORBIDDEN:
+                return "当前账号无权访问活动列表，稍后重试";
+            case NEED_LOGIN:
+                return "登录已失效，需要重新登录后恢复";
+            case WRONG_ACCOUNT:
+                return "续期后的账号不一致，已暂停；请重新登录后恢复";
+            case SIGNED_OUT:
+                return "尚未登录或推送未开启";
+            case IN_PROGRESS:
+                return "已有检查正在进行";
+            case DISCARDED:
+                return "账号已切换，已忽略旧结果";
+            default:
+                return "未能确认检查结果";
+        }
     }
 
     /** 通知发不出去的阻塞原因；空串表示可以正常发 */
@@ -295,16 +505,17 @@ public class NewActReceiver extends BroadcastReceiver {
         return "";
     }
 
-    /** 后台登录失效时提醒一次（每次失效只提醒一次，恢复正常后清零） */
-    private static void notifyAuthExpired(Context ctx, boolean wasNeedLogin) {
-        if (wasNeedLogin) return;
+    /** 后台登录失效时提醒一次（进入暂停时只发一次，不每轮刷屏） */
+    private static void notifyAuthExpired(Context ctx, boolean wrongAccount) {
         try {
             ensureChannel(ctx);
             if (!notifyBlocker(ctx).isEmpty()) return;
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
-            post(nm, ctx, "auth-expired", "", "新活动推送已暂停",
-                "后台登录已失效，点此打开 App 自动恢复登录");
+            post(nm, ctx, "auth-expired", "", "活动提醒已暂停",
+                wrongAccount
+                    ? "续期后的账号不一致，点此打开 App 重新登录后恢复"
+                    : "登录状态已失效，点此打开 App 重新登录后恢复");
         } catch (Exception e) {
             Log.w(TAG, "auth notify failed", e);
         }
@@ -326,6 +537,51 @@ public class NewActReceiver extends BroadcastReceiver {
         }
     }
 
+    /** 「检查登录状态」：单页只读探测，不改快照、不发通知 */
+    static JSONObject probeSession(Context ctx) {
+        JSONObject out = new JSONObject();
+        long now = System.currentTimeMillis();
+        String status;
+        String msg;
+        JSONObject cfg = NewActPlugin.loadConfig(ctx);
+        String uid = cfg == null ? "" : s(cfg, "uid");
+        String cookie = cfg == null ? "" : s(cfg, "cookie");
+        if (cfg == null || !cfg.optBoolean("on", false) || uid.isEmpty() || cookie.isEmpty()) {
+            status = "SIGNED_OUT";
+            msg = "推送未开启或未登录";
+        } else {
+            Page p = fetch(url(uid, 0, 0), cookie);
+            if (p.items != null) {
+                status = "OK";
+                msg = "登录状态正常";
+            } else if (p.errKind == ERR_AUTH) {
+                status = "NEED_LOGIN";
+                msg = "服务端确认登录已失效";
+            } else if (p.errKind == ERR_DENIED) {
+                status = "FORBIDDEN";
+                msg = "当前账号无权访问活动列表";
+            } else {
+                status = "RETRY_LATER";
+                msg = p.err == null || p.err.isEmpty() ? "网络不可用" : p.err;
+            }
+        }
+        try {
+            out.put("status", status);
+            out.put("msg", msg);
+            out.put("at", now);
+            SharedPreferences sp = NewActPlugin.prefs(ctx);
+            JSONObject st = loadStateObject(sp);
+            if (st == null) st = new JSONObject();
+            st.put("lastProbeAt", now);
+            st.put("lastProbeStatus", status);
+            st.put("lastProbeMsg", msg);
+            sp.edit().putString(NewActPlugin.STATE, st.toString()).apply();
+        } catch (Exception ignored) {
+            // 探测结果写不进不影响返回
+        }
+        return out;
+    }
+
     private static JSONObject loadStateObject(SharedPreferences sp) {
         try {
             String raw = sp.getString(NewActPlugin.STATE, null);
@@ -335,33 +591,9 @@ public class NewActReceiver extends BroadcastReceiver {
         }
     }
 
-    /** 某一路这次没拿到：把上次快照里属于这一路的条目带进新快照，避免下一轮全量重推 */
-    private static void restore(JSONObject old, List<Cand> hits, String state) {
-        if (old == null) return;
-        HashSet<String> have = new HashSet<>();
-        for (Cand c : hits) have.add(c.acid);
-        Iterator<String> it = old.keys();
-        while (it.hasNext()) {
-            String acid = it.next();
-            if (have.contains(acid)) continue;
-            JSONObject o = old.optJSONObject(acid);
-            if (o == null || !state.equals(s(o, "st"))) continue;
-            Cand c = new Cand();
-            c.acid = acid;
-            c.name = s(o, "n");
-            c.level = s(o, "lv");
-            c.start = s(o, "t");
-            c.enrolStart = s(o, "es");
-            c.xs = s(o, "xs");
-            c.state = state;
-            c.kind = "u".equals(state) ? Cand.KIND_SOON : Cand.KIND_NEW;
-            hits.add(c);
-        }
-    }
-
     private static String summary(int hitCount, int pushCount, boolean base) {
         if (base) return "已记下 " + hitCount + " 个活动";
-        if (pushCount > 0) return "新增 " + pushCount + " 个（范围内 " + hitCount + "）";
+        if (pushCount > 0) return "新增 " + pushCount + " 个（范围内 " + hitCount + " 个）";
         return "范围内 " + hitCount + " 个 · 无新增";
     }
 
@@ -800,22 +1032,41 @@ public class NewActReceiver extends BroadcastReceiver {
         }
     }
 
-    /** 检查结果单独存，避免 configure() 重写 cfg 时把诊断信息冲掉；顺带留最近 10 条记录 */
-    private static void saveState(Context ctx, int found, int total, String msg, boolean needLogin) {
+    /** 检查结果单独存（含状态、连续失败、续期结果与最近 30 条记录），不保存任何凭据 */
+    private static void saveState(Context ctx, String status, int found, int total, String msg,
+                                  boolean needLogin, boolean renewTried, String uid) {
         try {
             SharedPreferences sp = NewActPlugin.prefs(ctx);
             JSONObject st = loadStateObject(sp);
             if (st == null) st = new JSONObject();
             long now = System.currentTimeMillis();
+            boolean ok = "OK".equals(status) || "RENEWED".equals(status);
+            int prevFail = st.optInt("failCount", 0);
+            int failCount = ok ? 0 : prevFail + 1;
+            long lastSuccessAt = ok ? now : st.optLong("lastSuccessAt", 0);
+            long lastRenewAt = st.optLong("lastRenewAt", 0);
+            String lastRenewMsg = st.optString("lastRenewMsg", "");
+            if (renewTried) {
+                lastRenewAt = now;
+                lastRenewMsg = "未接入官方后台续期，需要本人重新登录";
+            }
             st.put("lastAt", now);
+            st.put("lastStatus", status == null ? "" : status);
             st.put("lastFound", Math.max(0, found));
             st.put("lastTotal", Math.max(0, total));
             st.put("lastMsg", msg == null ? "" : msg);
             st.put("needLogin", needLogin);
+            st.put("pausedUid", needLogin ? (uid == null ? "" : uid) : "");
+            st.put("pausedStatus", needLogin ? (status == null ? "" : status) : "");
+            st.put("failCount", failCount);
+            st.put("lastSuccessAt", lastSuccessAt);
+            st.put("lastRenewAt", lastRenewAt);
+            st.put("lastRenewMsg", lastRenewMsg);
             JSONArray hist = st.optJSONArray("history");
             JSONArray out = new JSONArray();
             JSONObject item = new JSONObject();
             item.put("at", now);
+            item.put("status", status == null ? "" : status);
             item.put("found", Math.max(0, found));
             item.put("total", Math.max(0, total));
             item.put("msg", msg == null ? "" : msg);
@@ -837,22 +1088,24 @@ public class NewActReceiver extends BroadcastReceiver {
             + "&type=" + type + "&pageIndex=" + page + "&userId=" + enc(uid);
     }
 
-    /** 一页数据；items==null 表示这次不可用（网络失败 / 登录失效 / 接口报错） */
+    /** 一页数据；items==null 表示这次不可用（errKind 区分登录失效/无权限/网络/接口） */
     private static final class Page {
         List<JSONObject> items;
+        int errKind = ERR_NONE;
         String err = "";
     }
 
     /** 一路列表的翻页结果；items==null 表示第一页就失败，complete=false 表示中途失败/超时 */
     private static final class Fetched {
         List<JSONObject> items;
+        int errKind = ERR_NONE;
         String err = "";
         boolean complete;
     }
 
     /**
      * 往后翻页直到返回不足一页/空页。服务端每页约 50 条，单页 8 秒连接、12 秒读取；
-     * 用总预算 deadline 限制广播接收器里的总耗时，拿不全时由调用方用旧快照补位。
+     * 用总预算 deadline 限制广播接收器里的总耗时，拿不全时整路作废（保留上次完整结果）。
      */
     private static Fetched fetchPages(String uid, String cookie, int type, int maxPages, long deadline) {
         Fetched out = new Fetched();
@@ -860,12 +1113,14 @@ public class NewActReceiver extends BroadcastReceiver {
         for (int page = 0; page < maxPages; page++) {
             if (System.currentTimeMillis() > deadline) {
                 out.err = "检查超时";
+                out.errKind = ERR_TIMEOUT;
                 out.items = page == 0 ? null : all;
                 out.complete = false;
                 return out;
             }
             Page p = fetch(url(uid, type, page), cookie);
             if (p.items == null) {
+                out.errKind = p.errKind;
                 out.err = p.err;
                 out.items = page == 0 ? null : all;
                 out.complete = false;
@@ -874,6 +1129,8 @@ public class NewActReceiver extends BroadcastReceiver {
             all.addAll(p.items);
             if (p.items.isEmpty() || p.items.size() < PAGE_SIZE) {
                 out.items = all;
+                out.errKind = ERR_NONE;
+                out.err = "";
                 out.complete = true;
                 return out;
             }
@@ -885,18 +1142,21 @@ public class NewActReceiver extends BroadcastReceiver {
 
     private static Page fetch(String url, String cookie) {
         Page p = new Page();
-        String body = get(url, cookie);
-        if (body == null) {
-            p.err = "网络不可用";
+        Raw raw = httpGet(url, cookie);
+        if (raw.body == null) {
+            p.errKind = raw.errKind;
+            p.err = raw.err;
             return p;
         }
-        String t = body.trim();
+        String t = raw.body.trim();
         if (t.isEmpty()) {
-            p.err = "网络不可用";
+            p.errKind = ERR_NETWORK;
+            p.err = "响应为空";
             return p;
         }
         if (t.startsWith("<")) {
-            // 返回 HTML＝被重定向到登录页
+            // 返回 HTML＝被重定向到登录页（明确的会话失效信号）
+            p.errKind = ERR_AUTH;
             p.err = "登录已失效";
             return p;
         }
@@ -906,9 +1166,14 @@ public class NewActReceiver extends BroadcastReceiver {
             if (code != 200) {
                 String m = s(json, "msg");
                 // 会话失效在二课接口里常见形态：HTTP 200 + {"code":500,"msg":"操作受限，请联系管理员"}
-                if (code == 401 || code == 403 || isSessionMsg(m)) {
+                if (code == 401 || isSessionMsg(m)) {
+                    p.errKind = ERR_AUTH;
                     p.err = "登录已失效";
+                } else if (code == 403 || isDeniedMsg(m)) {
+                    p.errKind = ERR_DENIED;
+                    p.err = "当前账号无权访问活动列表";
                 } else {
+                    p.errKind = ERR_API;
                     p.err = m.isEmpty() ? "接口返回异常" : "接口返回异常：" + m;
                 }
                 return p;
@@ -925,12 +1190,20 @@ public class NewActReceiver extends BroadcastReceiver {
             return p;
         } catch (Exception e) {
             Log.w(TAG, "parse failed", e);
+            p.errKind = ERR_API;
             p.err = "接口返回异常";
             return p;
         }
     }
 
-    private static String get(String url, String cookie) {
+    private static final class Raw {
+        String body;
+        int errKind = ERR_NONE;
+        String err = "";
+    }
+
+    private static Raw httpGet(String url, String cookie) {
+        Raw out = new Raw();
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
@@ -944,20 +1217,41 @@ public class NewActReceiver extends BroadcastReceiver {
             if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
 
             int code = c.getResponseCode();
+            if (code == 401 || code == 403) {
+                out.errKind = code == 403 ? ERR_DENIED : ERR_AUTH;
+                out.err = code == 403 ? "当前账号无权访问活动列表" : "登录已失效";
+                return out;
+            }
             InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-            if (in == null) return null;
+            if (in == null) {
+                out.errKind = ERR_NETWORK;
+                out.err = "网络不可用";
+                return out;
+            }
             StringBuilder sb = new StringBuilder();
             try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) sb.append(line);
             }
-            return sb.toString();
+            out.body = sb.toString();
+            return out;
+        } catch (SocketTimeoutException e) {
+            Log.w(TAG, "get timeout", e);
+            out.errKind = ERR_TIMEOUT;
+            out.err = "请求超时";
+            return out;
         } catch (Exception e) {
             Log.w(TAG, "get failed", e);
-            return null;
+            out.errKind = ERR_NETWORK;
+            out.err = "网络不可用";
+            return out;
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    private static String get(String url, String cookie) {
+        return httpGet(url, cookie).body;
     }
 
     /** 学时只在详情里有（列表的 type=3 缺这个字段），推之前给这几条补一下 */
@@ -991,6 +1285,16 @@ public class NewActReceiver extends BroadcastReceiver {
             "操作受限", "联系管理员", "重新登录", "重新登陆", "账号异常", "登录已过期",
             "未登录", "请登录", "登录超时", "会话失效", "会话过期", "会话超时", "登录已失效"
         };
+        for (String k : keys) {
+            if (m.contains(k)) return true;
+        }
+        return false;
+    }
+
+    /** 明确的无权限文案（不是登录失效） */
+    private static boolean isDeniedMsg(String m) {
+        if (m == null || m.isEmpty()) return false;
+        String[] keys = {"无权限", "没有权限", "无权访问", "禁止访问", "forbidden", "Forbidden"};
         for (String k : keys) {
             if (m.contains(k)) return true;
         }
