@@ -2,9 +2,9 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Capacitor } from '@capacitor/core'
-import { CasLogin } from '@/core/native'
-import { accountState, currentAccount, rebindUid, setAccountProfile, upsertAccount } from '@/store/account'
-import { reloginFor } from '@/session'
+import { accountGuard, accountState, currentAccount, rebindUid, upsertAccount } from '@/store/account'
+import { checkedIdentity, savedAccount } from '@/identity'
+import { acceptNativeLogin, withLoginWindow } from '@/core/auth/verified'
 import { getUserDetail } from '@/api'
 import { inferCollege } from '@/data/colleges'
 import { loginCampus, type CampusStatus } from '@/core/auth/tickets'
@@ -25,13 +25,8 @@ import type { CredEntry } from '@/loginCreds'
 const router = useRouter()
 const route = useRoute()
 const loading = ref(false)
-const clearing = ref(false)
 const isNative = Capacitor.isNativePlatform()
 const error = ref('')
-const manualCookie = ref('')
-const showManual = ref(false)
-const tapCount = ref(0)
-
 /**
  * 教务 / 请假的登录状态。
  *
@@ -63,30 +58,7 @@ async function syncCampus() {
       .catch(() => {
         /* 拉不到就算了，进课表页还会再试 */
       })
-  } else {
-    retryOnce()
   }
-}
-
-/**
- * 教务没登上时自动再试一次。
- *
- * 登录刚结束那一两秒，WebView 的 Cookie 可能还没落盘，第一次换票容易扑空；
- * 等 1.5 秒再试通常就成了，不必让用户自己点。
- */
-let retried = false
-function retryOnce() {
-  if (retried) return
-  retried = true
-  setTimeout(async () => {
-    campusBusy.value = true
-    try {
-      campusStatus.value = await loginCampus(12000)
-    } catch {
-      /* 忽略，保留第一次的失败原因 */
-    }
-    campusBusy.value = false
-  }, 1500)
 }
 
 /** 登录页上的一句话进度：三件套各自登没登上 */
@@ -130,17 +102,18 @@ const credRows = computed<PickRow[]>(() => {
   const seen = new Set<string>()
 
   for (const c of creds.value) {
-    const acc =
-      accountState.accounts.find((a) => c.uid && a.uid === c.uid) ||
-      accountState.accounts.find((a) => a.xh && a.xh === c.user)
-    const key = acc?.uid || c.uid || c.user
+    // 不能先按旧绑定取姓名，再展示另一条记录的学号。没有匹配时按未绑定处理。
+    const user = c.user.trim()
+    if (!user) continue
+    const acc = savedAccount(accountState.accounts, user)
+    const key = acc?.uid || `saved:${user}`
     if (seen.has(key)) continue
     seen.add(key)
     const name = acc?.name || c.user
     rows.push({
       key,
-      uid: acc?.uid || c.uid || '',
-      user: c.user,
+      uid: acc?.uid || '',
+      user,
       name,
       avatar: acc?.avatar || '',
       initial: (name || '?').slice(0, 1).toUpperCase(),
@@ -163,8 +136,10 @@ const credRows = computed<PickRow[]>(() => {
       saved: false
     })
   }
-  return rows
+  return selectedUid.value ? rows.filter(row => row.uid === selectedUid.value) : rows
 })
+
+const selectedUid = computed(() => multiUser() ? String(route.query.selectUid || '') : '')
 
 /** 是否「添加账号」模式：正式版单账号一律按普通登录处理 */
 function addingMode(): boolean {
@@ -189,23 +164,9 @@ onMounted(async () => {
   // 网页版走代理登录，完成后 server.js 会跳回 /?yb_uid=xxx#/home
   const q = new URLSearchParams(location.search)
   const uid = q.get('yb_uid')
-  if (uid) {
+  if (uid && !isNative) {
     history.replaceState(null, '', location.pathname + location.hash)
     finishWebLogin(uid)
-    return
-  }
-
-  // 添加账号：先清掉上一位用户留在认证中心的单点登录会话，
-  // 否则 WebView 打开登录页会被直接放行成同一个人
-  if (addingMode() && Capacitor.isNativePlatform()) {
-    clearing.value = true
-    try {
-      await CasLogin.clearSession()
-    } catch {
-      /* 清不掉也继续，用户仍可尝试登录 */
-    } finally {
-      clearing.value = false
-    }
     return
   }
 
@@ -214,249 +175,66 @@ onMounted(async () => {
   // 这里**不再**自动跑一遍重登：请求层在抛错之前已经走过完整的一轮
   // （静默 → 需要时清会话开窗口），再到这儿说明那一轮没成。
   // 此时再自动弹一次窗口，只会变成「刚关掉又被弹一次」；
-  // 直接把账号列表摆出来，用户点一下即可（点当前账号会再走一次自愈）。
+  // 直接把账号列表摆出来，由用户选择。
   if (route.query.auto === '1' && Capacitor.isNativePlatform()) {
     error.value = '自动重新登录没成功，点下面你自己的账号登录一次'
   }
 })
 
-/** 网页版登录收尾：会话已在同源 Cookie 里，这里只需拿 uid 与资料 */
+const WEB_TARGET = 'erke.web.loginTarget'
 async function finishWebLogin(uid: string) {
   loading.value = true
+  const assertCurrent = accountGuard()
   try {
+    const target = JSON.parse(sessionStorage.getItem(WEB_TARGET) || '{}')
+    sessionStorage.removeItem(WEB_TARGET)
     const u = await getUserDetail(uid, 'web')
-    const realXh = String(u?.xh || '').trim()
-    // 同一个人换了 uid：先把旧账号整条迁过来（收藏/设置跟着走）
-    if (realXh) {
-      const same = accountState.accounts.find((a) => a.uid !== uid && a.xh === realXh)
-      if (same) rebindUid(same.uid, uid, 'web')
-    }
+    assertCurrent()
+    const who = checkedIdentity(uid, { xh: String(u?.xh || ''), name: String(u?.xm || '') }, target.xh, target.uid)
+    const same = savedAccount(accountState.accounts, who.xh)
+    if (same && same.uid !== uid && !rebindUid(same.uid, uid, 'web')) throw new Error('账号冲突，未切换')
     const major = u?.zy || ''
     upsertAccount({
-      uid,
-      cookie: 'web',
-      name: u?.xm,
-      xh: realXh,
-      avatar: u?.avatar,
-      phone: u?.phone,
-      major,
-      colleges: inferCollege(major) ? [inferCollege(major)] : []
+      uid, cookie: 'web', name: who.name, xh: who.xh, avatar: u?.avatar, phone: u?.phone,
+      major, colleges: inferCollege(major) ? [inferCollege(major)] : []
     })
-  } catch (e) {
-    /* 会话可能尚未生效，进首页后会再补 */
-    upsertAccount({ uid, cookie: 'web' })
-  } finally {
-    loading.value = false
-    afterLogin()
-  }
-}
-
-/**
- * 打开登录窗口并收尾。
- * 传 uid 或 user 时原生会把学工号、密码直接填进表单，
- * 用户只需要拖滑块 + 点「登录」。
- */
-async function startLogin(uid?: string, user?: string) {
-  if (loading.value) return
-  error.value = ''
-  if (!Capacitor.isNativePlatform()) {
-    // 网页版：整条 CAS 链路经本地代理，登录后回到本域
-    location.href = '/api/login_ahpu.jsp'
-    return
-  }
-  loading.value = true
-  try {
-    // expectXh：按账号列表里的学号预填，密码只在同一个学号下才填
-    const acc = uid ? accountState.accounts.find((a) => a.uid === uid) : undefined
-    const res = await openCasLogin({
-      uid,
-      user,
-      expectXh: acc?.xh || user || '',
-      expectName: acc?.name || ''
-    })
-    if (!res || !res.uid || !res.cookie) {
-      error.value = '未获取到登录信息，请重试'
-      return
-    }
-    const newUid = String(res.uid)
-    const newCookie = String(res.cookie)
-    const expectXh = String(acc?.xh || user || '').trim()
-
-    // 先核对再落盘：单账号模式下即使只是临时登记，也会提前清理旧账号。
-    let u: any = null
-    try {
-      // 明确用这张票去问：不依赖「当前账号」是谁
-      u = await getUserDetail(newUid, newCookie)
-    } catch {
-      /* 拉不到资料：身份无从核对，按用户自己的操作继续 */
-    }
-
-    const realXh = String(u?.xh || '').trim()
-    const realName = String(u?.xm || '').trim()
-
-    // 学号对不上本机这条账号记录 = 真的登成别人了。不切号、不覆盖资料。
-    if (expectXh && realXh && realXh !== expectXh) {
-      error.value =
-        `这次登录进的是「${realName || '另一个账号'}」（学号 ${realXh}），` +
-        `不是本机记的账号（学号 ${expectXh}）。点「用其他学号登录」自己输一次密码`
-      return
-    }
-
-    if (u) {
-      // 同一个人换了 yb_uid（旧记录 / 曾经串号）：把老账号整体迁到新 uid 上。
-      // 收藏、设置、提醒都按 uid 分目录存，不迁就永远读不到，旧账号一删更是彻底没了。
-      if (realXh) {
-        const same = accountState.accounts.find(
-          (a) => a.uid !== newUid && a.xh && a.xh === realXh
-        )
-        if (same) rebindUid(same.uid, newUid, newCookie)
-      }
-      const major = u.zy || ''
-      const college = inferCollege(major)
-      upsertAccount({
-        uid: newUid,
-        cookie: newCookie,
-        name: realName,
-        xh: realXh,
-        avatar: u.avatar || '',
-        phone: u.phone || '',
-        major,
-        colleges: college ? [college] : []
-      })
-    } else {
-      // 查不到资料（网络问题）：会话照存，按正常登录处理
-      upsertAccount({ uid: newUid, cookie: newCookie })
-    }
-    await syncCampus()
     afterLogin()
   } catch (e: any) {
-    error.value = e?.message || '登录失败'
+    error.value = e?.message || '登录身份核验失败，未切换账号'
   } finally {
     loading.value = false
   }
 }
 
-/** 主按钮：没有可填的账号时用它，当前账号存过密码就顺手填上 */
-async function doLogin() {
-  const cur = currentAccount.value
-  if (addingMode() || !cur) {
-    openBlank()
-    return
-  }
-  if (!Capacitor.isNativePlatform()) {
-    startLogin(cur.uid)
-    return
-  }
-  // 有当前账号时同样交给会话自愈：静默 → 需要时清会话开窗口，
-  // 避免直接开窗口被 CAS 放行成别人、把当前账号切走
-  if (loading.value || clearing.value) return
+/** 点选的学号就是核验目标。由原生窗口等待旧登录状态清理完成，不在页面挂载时提前清理。 */
+async function loginAs(row?: PickRow) {
+  if (loading.value) return
   error.value = ''
-  loading.value = true
-  try {
-    const r = await reloginFor(cur.uid, { force: true, interactive: true })
-    if (!r.ok) {
-      error.value = r.reason || '登录没完成'
-      return
-    }
-    await fillProfile(r.uid)
-    await syncCampus()
-    afterLogin()
-  } finally {
-    loading.value = false
-  }
-}
-
-/** 换一个没在本机登录过的学号：先退掉 CAS 会话，再开空白登录页 */
-async function openBlank() {
-  if (loading.value || clearing.value) return
-  error.value = ''
-  if (!Capacitor.isNativePlatform()) {
+  campusStatus.value = null
+  const target = row?.uid || ''
+  const expected = row?.user.trim() || ''
+  if (!isNative) {
+    sessionStorage.setItem(WEB_TARGET, JSON.stringify({ uid: target, xh: expected }))
     location.href = '/api/login_ahpu.jsp'
     return
   }
-  clearing.value = true
+  loading.value = true
   try {
-    await CasLogin.clearSession()
-  } catch {
-    /* 清不掉也能继续 */
-  } finally {
-    clearing.value = false
-  }
-  await startLogin()
-}
-
-/**
- * 拉一次资料补到账号上。
- * 会话此时已经写好，`getUserDetail` 用的是当前账号的 cookie；
- * 失败只影响姓名头像，不影响登录本身。
- */
-async function fillProfile(uid: string) {
-  const acc = accountState.accounts.find((a) => a.uid === uid)
-  if (!acc) return
-  try {
-    const u = await getUserDetail(uid, acc.cookie)
-    const major = u?.zy || ''
-    const college = inferCollege(major)
-    setAccountProfile(uid, {
-      name: u?.xm || acc.name,
-      xh: u?.xh || acc.xh,
-      avatar: u?.avatar || acc.avatar,
-      phone: u?.phone || '',
-      major,
-      colleges: college ? [college] : []
+    await withLoginWindow(async assertCurrent => {
+      const result = await openCasLogin({
+        user: expected, expectXh: expected, expectName: row?.name || '', forceClear: true
+      })
+      await acceptNativeLogin(result, target, expected, assertCurrent)
     })
-  } catch {
-    /* 拉不到资料不影响登录 */
+    const assertCurrent = accountGuard()
+    await syncCampus()
+    assertCurrent()
+    afterLogin()
+  } catch (e: any) {
+    error.value = e?.message || '登录未完成，请重试'
+  } finally {
+    loading.value = false
   }
-}
-
-/**
- * 点某一行账号。
- *
- * 两种走法，区别很关键：
- *
- * 1. **点的是当前账号** → 交给 `reloginFor` 统一处理。它会先试静默；
- *    若认证中心里是别人，**先清掉那份会话再开窗口**，让认证中心重新问账号。
- *    这里绝不能用「直接开窗口」那条路：CAS 会把窗口放行成上一个人，
- *    拿回来的是别人的票，还会把当前账号切走（用户以为登的是自己，实际不是）。
- *
- * 2. **点的是别的账号 / 还没绑 uid 的学号** → 必须先清会话再开窗口，
- *    否则同样会被放行成现在这个人，填进去的密码根本用不上。
- */
-async function loginAs(row: PickRow) {
-  if (loading.value || clearing.value) return
-  error.value = ''
-  const cur = currentAccount.value
-
-  if (Capacitor.isNativePlatform() && cur && row.uid && row.uid === cur.uid) {
-    loading.value = true
-    try {
-      const r = await reloginFor(row.uid, { force: true, interactive: true })
-      if (!r.ok) {
-        error.value = r.reason || '没登上，请再试一次'
-        return
-      }
-      await fillProfile(r.uid)
-      await syncCampus()
-      afterLogin()
-    } finally {
-      loading.value = false
-    }
-    return
-  }
-
-  const needClear = !row.uid || (!!cur && row.uid !== cur.uid)
-  if (needClear && Capacitor.isNativePlatform()) {
-    clearing.value = true
-    try {
-      await CasLogin.clearSession()
-    } catch {
-      /* 清不掉也能继续 */
-    } finally {
-      clearing.value = false
-    }
-  }
-  await startLogin(row.uid || undefined, row.user || undefined)
 }
 
 async function forget(row: PickRow) {
@@ -473,72 +251,22 @@ async function forget(row: PickRow) {
   creds.value = creds.value.filter((c) => c.user !== row.user)
 }
 
-function onTitleTap() {
-  tapCount.value++
-  if (tapCount.value >= 5) {
-    showManual.value = true
-    tapCount.value = 0
-  }
-}
-
-function applyManual() {
-  const raw = manualCookie.value.trim()
-  const m = raw.match(/JSESSIONID=([A-Fa-f0-9]+)/i)
-  const uidm = raw.match(/yb_uid=([a-z0-9]+)/i)
-  if (!m || !uidm) {
-    error.value = '格式不对，需要包含 JSESSIONID 与 yb_uid'
-    return
-  }
-  const uid = uidm[1]
-  const cookie = `JSESSIONID=${m[1]}`
-  loading.value = true
-  getUserDetail(uid, cookie)
-    .then((u) => {
-      const realXh = String(u?.xh || '').trim()
-      if (realXh) {
-        const same = accountState.accounts.find((a) => a.uid !== uid && a.xh === realXh)
-        if (same) rebindUid(same.uid, uid, cookie)
-      }
-      const major = u?.zy || ''
-      upsertAccount({
-        uid,
-        cookie,
-        name: u?.xm,
-        xh: realXh,
-        avatar: u?.avatar,
-        major,
-        colleges: inferCollege(major) ? [inferCollege(major)] : []
-      })
-    })
-    .catch(() => {
-      upsertAccount({ uid, cookie })
-    })
-    .finally(() => {
-      loading.value = false
-      afterLogin()
-    })
-}
 </script>
 
 <template>
   <div class="login">
     <div class="hero">
       <div class="logo">二课</div>
-      <h1 @click="onTitleTap">徽程小助手</h1>
+      <h1>徽程小助手</h1>
       <p>安徽工程大学 · 第二课堂</p>
     </div>
 
     <div class="panel">
       <div class="tip">
         <span class="dot" />
-        <span v-if="clearing">正在退出上一位账号的登录状态…</span>
-        <span v-else-if="addingMode()">
-          {{ isNative ? '已退出上一位账号，请使用新学号登录' : '浏览器可能保留上次认证；若自动登录了同一账号，请先在浏览器退出统一认证' }}
-        </span>
-        <span v-else-if="route.query.auto === '1'">
-          登录状态已过期，正在重新登录。认证中心的会话还在时会自动进入；
-          需要输密码说明那边的会话也过期了，登录一次即可，不用先退出登录。
-        </span>
+        <span v-if="selectedUid">该账号还需核实身份。请点下方账号完成认证；取消不会切换。</span>
+        <span v-else-if="addingMode()">登录时请核对新账号的学号，确认后再提交。</span>
+        <span v-else-if="route.query.auto === '1'">请点选自己的账号并完成学校认证。</span>
         <span v-else>使用学校统一身份认证登录，需在跳转页面完成一次滑块验证</span>
       </div>
 
@@ -558,7 +286,7 @@ function applyManual() {
             v-for="row in credRows"
             :key="row.key"
             class="pick-row"
-            :disabled="loading || clearing"
+            :disabled="loading"
             @click="loginAs(row)"
           >
             <span class="ava">
@@ -578,26 +306,19 @@ function applyManual() {
         </div>
 
         <div class="pick-foot">
-          <button class="btn btn-ghost btn-sm" :disabled="loading || clearing" @click="openBlank">
+          <button class="btn btn-ghost btn-sm" :disabled="loading" @click="loginAs()">
             用其他学号登录
           </button>
           <span class="pick-note">拖完滑块点「登录」即可，账号密码已经填好</span>
         </div>
       </div>
 
-      <button v-else class="btn primary-btn" :disabled="loading || clearing" @click="doLogin">
-        <span v-if="clearing" class="spin">准备中…</span>
-        <span v-else-if="!loading">学号密码登录</span>
+      <button v-else class="btn primary-btn" :disabled="loading" @click="loginAs()">
+        <span v-if="!loading">学号密码登录</span>
         <span v-else class="spin">登录中…</span>
       </button>
 
       <p v-if="error" class="err">{{ error }}</p>
-
-      <div v-if="showManual" class="manual">
-        <label>导入登录信息（粘贴含 JSESSIONID 与 yb_uid 的地址）</label>
-        <textarea v-model="manualCookie" rows="3" placeholder="http://2ndc.ahpu.edu.cn/yb/#/?yb_uid=xxxx  JSESSIONID=xxxx" />
-        <button class="btn btn-ghost btn-sm" @click="applyManual">确认导入</button>
-      </div>
 
       <p class="foot">
         {{ credSupported ? '登录过一次后，学工号与密码会记在本机，下次点一下就能填好；只存应用私有目录，不上传' : '登录信息仅保存在本机，不会上传任何服务器' }}
@@ -854,30 +575,6 @@ h1 {
   line-height: 1.5;
 }
 
-.manual {
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px dashed var(--md-outline);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.manual label {
-  font-size: 12px;
-  color: var(--md-on-surface-2);
-}
-
-.manual textarea {
-  width: 100%;
-  border: 1px solid var(--md-outline);
-  border-radius: var(--radius-sm);
-  padding: 10px;
-  background: var(--md-surface-1);
-  resize: none;
-  font-size: 12px;
-}
-
 .spin {
   opacity: 0.85;
 }
@@ -939,8 +636,7 @@ h1 {
   letter-spacing: 0.3px;
   box-shadow: none;
 }
-.login .pick,
-.login .manual {
+.login .pick {
   border-radius: 8px;
   box-shadow: none;
   border: 1px solid var(--md-outline);

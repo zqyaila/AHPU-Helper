@@ -33,6 +33,7 @@ import BottomSheet from '@/components/BottomSheet.vue'
 import { showConfirm } from '@/core/ui/dialog'
 import { deviceId } from '@/store/campus'
 import { currentUid } from '@/store/account'
+import { leavePageScope } from './cache'
 import { currentFix, reverseAddress } from './geo'
 
 const router = useRouter()
@@ -57,27 +58,7 @@ const toast = ref('')
  * 本地缓存：和二课列表一样，先把上次的假条画出来，再去服务端刷新。
  * 这样从别的页面切回请假、或者切账号回来，都不会先白一下。
  */
-const CACHE_KEY = 'erke.leave.cache.v1'
-
-function readCache(uid: string): any {
-  try {
-    const all = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}') || {}
-    return all[uid] || null
-  } catch {
-    return null
-  }
-}
-
-function writeCache(uid: string) {
-  if (!uid) return
-  try {
-    const all = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}') || {}
-    all[uid] = { at: Date.now(), info: info.value, cond: cond.value, rows: rows.value }
-    localStorage.setItem(CACHE_KEY, JSON.stringify(all))
-  } catch {
-    /* 存不下不影响使用 */
-  }
-}
+const page = leavePageScope()
 
 /**
  * 还没结束的假：即将休假 / 正在休假中 / 销假逾期 / 待审批。
@@ -132,6 +113,7 @@ async function load() {
   loading.value = true
   err.value = ''
   try {
+    page.assertCurrent()
     const [on, bi, condition, once, list] = await Promise.allSettled([
       withLeave((c) => isEnabled(c)),
       withLeave((c) => basicInfo(c)),
@@ -140,6 +122,8 @@ async function load() {
       withLeave((c) => listLeaves(c, 1, 20))
     ])
     if (seq !== loadSeq) return
+    // 单个请求成功后，其它请求仍可能在等待；必须在整批结束后复核一次。
+    page.assertCurrent()
     if (on.status === 'fulfilled') enabled.value = on.value
     if (bi.status === 'fulfilled') info.value = bi.value
 
@@ -164,7 +148,7 @@ async function load() {
       rows.value = list.value.rows
       allowApply.value = list.value.allowApply
     } else throw list.reason
-    writeCache(currentUid.value)
+    if (bi.status === 'fulfilled') page.write({ info: bi.value, cond: cond.value, rows: list.value.rows })
   } catch (e: any) {
     if (seq === loadSeq) err.value = String(e?.message || e)
   }
@@ -388,7 +372,7 @@ async function withdrawActive() {
 }
 
 onMounted(() => {
-  const hit = readCache(currentUid.value)
+  const hit = page.read()
   if (hit) {
     info.value = hit.info || null
     cond.value = hit.cond || null

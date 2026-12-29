@@ -2,6 +2,7 @@ import { reactive, computed, watch } from 'vue'
 import type { Account } from '@/api/types'
 import { env } from '@/env'
 import { forgetCredOfUid } from '@/loginCreds'
+import { dropCampusRecord, verifiedRecord } from './campusRecords'
 
 const K_ACCOUNTS = 'erke.accounts.v1'
 const K_CURRENT = 'erke.current.v1'
@@ -32,6 +33,7 @@ function singleMode(): boolean {
 
 /** 按账号隔离的数据跟着账号一起删（与 removeAccount 同一份清单） */
 function dropScopedData(id: string) {
+  dropCampusRecord(id)
   for (const base of SCOPED_KEYS) {
     try {
       localStorage.removeItem(`${base}.u.${id}`)
@@ -72,10 +74,18 @@ function readAccounts(): Account[] {
   }
 }
 
+const savedId = localStorage.getItem(K_CURRENT) || ''
+const initialAccounts = readAccounts()
+// 仅保留上次选择的账号资料供登录页使用，未核验的旧账号不自动激活。
 const state = reactive({
-  accounts: readAccounts(),
-  currentId: localStorage.getItem(K_CURRENT) || ''
+  accounts: initialAccounts,
+  currentId: verifiedRecord(initialAccounts.find(a => a.id === savedId)) ? savedId : ''
 })
+if (!state.currentId) {
+  localStorage.removeItem(K_CURRENT)
+  localStorage.removeItem('userId')
+  localStorage.removeItem('xh')
+}
 
 export const accountState = state
 
@@ -133,6 +143,9 @@ function persist() {
   if (currentAccount.value) {
     localStorage.setItem('userId', currentAccount.value.uid)
     localStorage.setItem('xh', currentAccount.value.xh || '')
+  } else {
+    localStorage.removeItem('userId')
+    localStorage.removeItem('xh')
   }
 }
 
@@ -173,7 +186,7 @@ export function upsertAccount(patch: Partial<Account> & { uid: string; cookie: s
 }
 
 export function switchAccount(id: string) {
-  if (!state.accounts.some((a) => a.id === id)) return
+  if (!verifiedRecord(state.accounts.find(a => a.id === id))) return
   if (state.currentId === id) return
   // 正式版不允许切换账号
   if (singleMode()) return
@@ -187,17 +200,10 @@ export function removeAccount(id: string) {
   const idx = state.accounts.findIndex((a) => a.id === id)
   if (idx < 0) return
   state.accounts.splice(idx, 1)
-  // 这个人的收藏、设置、提醒跟着一起删，否则同一台设备上换号会被下一个人看到
-  for (const base of SCOPED_KEYS) {
-    try {
-      localStorage.removeItem(`${base}.u.${id}`)
-    } catch {
-      /* 忽略 */
-    }
-  }
+  dropScopedData(id)
   const prev = state.currentId
   if (state.currentId === id) {
-    state.currentId = state.accounts[0]?.id || ''
+    state.currentId = state.accounts.find(verifiedRecord)?.id || ''
   }
   persist()
   if (prev !== state.currentId) notifySwitch(prev)
@@ -208,12 +214,13 @@ export function enforceSingleAccount() {
   if (!singleMode()) return
   if (state.accounts.length <= 1) return
   const latest = [...state.accounts].sort((a, b) => (b.lastActive || 0) - (a.lastActive || 0))[0]
-  const keep = state.accounts.find((a) => a.id === state.currentId) || latest
+  const keep = state.accounts.find((a) => a.id === (state.currentId || savedId)) || latest
   if (!keep) return
   const prev = state.currentId
   for (const a of state.accounts) if (a.id !== keep.id) dropScopedData(a.id)
   state.accounts = state.accounts.filter((a) => a.id === keep.id)
-  state.currentId = keep.id
+  // 收拢账号列表不能把主动退出或尚未核验的账号变成已登录。
+  state.currentId = prev === keep.id ? keep.id : ''
   persist()
   if (prev !== state.currentId) notifySwitch(prev)
 }
@@ -283,6 +290,8 @@ export function rebindUid(oldUid: string, newUid: string, cookie: string): boole
   const dupIdx = state.accounts.findIndex((a) => a.uid === to)
   if (dupIdx >= 0 && dupIdx !== idx) {
     const dup = state.accounts[dupIdx]
+    // 迁移不能把不同学号的收藏、设置或登录状态合在一起。
+    if (!keep.xh?.trim() || keep.xh.trim() !== dup.xh?.trim()) return false
     keep.name = keep.name || dup.name
     keep.xh = keep.xh || dup.xh
     keep.avatar = keep.avatar || dup.avatar

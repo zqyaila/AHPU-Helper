@@ -15,7 +15,7 @@
  * 只在原生端用（网页版会话由浏览器负责，没有跨域问题也就不需要这层）。
  */
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
-import { normalizeCookie } from '@/store/account'
+import { accountOf, normalizeCookie } from '@/store/account'
 
 const HOST = 'http://2ndc.ahpu.edu.cn'
 const UA =
@@ -27,6 +27,28 @@ export interface Identity {
   /** 姓名（接口 xm） */
   name: string
   major?: string
+  avatar?: string
+  phone?: string
+}
+
+/** 旧的 UID 绑定不是身份证明，列表以真正显示的学号匹配。 */
+export function savedAccount<T extends { uid: string; xh?: string }>(accounts: T[], user: string) {
+  const xh = user.trim()
+  return xh ? accounts.find(a => a.xh?.trim() === xh) : undefined
+}
+
+export class IdentityError extends Error {}
+
+/** 不从 UID、姓名或表单推断学号。已绑定的另一人也绝不能被自动合并。 */
+export function checkedIdentity(uid: string, who: Identity | null, expected = '', target = ''): Identity {
+  const xh = who?.xh.trim()
+  if (!uid || !who || !xh) throw new IdentityError('暂时无法核实二课学号，未切换账号，请稍后重试')
+  if (expected.trim() ? expected.trim() !== xh : target && target !== uid) {
+    throw new IdentityError('学校返回的账号与所选账号不符，未切换。请点「用其他学号登录」，核对学号后再提交')
+  }
+  const known = accountOf(uid)?.xh?.trim()
+  if (known && known !== xh) throw new IdentityError('本机记录与学校返回的学号冲突，未覆盖原账号')
+  return { ...who, xh }
 }
 
 function looksLikeHtml(s: unknown): boolean {
@@ -63,13 +85,13 @@ export async function whoami(uid: string, cookie: string): Promise<Identity | nu
       connectTimeout: 6000,
       readTimeout: 7000
     })
-    if (looksLikeHtml(res.data)) return null
+    if (res.status !== 200 || looksLikeHtml(res.data)) return null
     const d: any = typeof res.data === 'string' ? JSON.parse(res.data) : res.data
     if (!d || Number(d.code) !== 200 || !d.data) return null
     const xh = String(d.data.xh || '').trim()
     const name = String(d.data.xm || '').trim()
-    if (!xh && !name) return null
-    return { xh, name, major: String(d.data.zy || '') }
+    if (!xh) return null
+    return { xh, name, major: String(d.data.zy || ''), avatar: d.data.avatar || '', phone: d.data.phone || '' }
   } catch {
     return null
   }

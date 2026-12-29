@@ -10,6 +10,8 @@ import { dateKey as fmt } from '@/core/calendar'
 import { mondayOfDate as mondayOf, unitTime } from '@/core/contracts/jw'
 import type { WeekData, CourseItem } from '@/core/contracts/jw'
 import { accountGuard, currentUid, onAccountSwitch } from '@/store/account'
+import { campus, ownsCampus } from '@/store/campus'
+import { IdentityError } from '@/identity'
 import { getHomeInfo, getCourseTable, getExams, type HomeInfo, type XTable, type XCourse, type ExamItem, type TermCourse } from './api'
 
 const TABLE_KEY = 'erke.jw.xjw.v1'
@@ -25,6 +27,7 @@ export { UNIT_TIMES } from '@/core/contracts/jw'
 /* ---------------- 本地缓存 ---------------- */
 
 interface TableCache {
+  xh: string
   at: number
   home: HomeInfo
   table: XTable
@@ -45,11 +48,13 @@ function readAll<T>(key: string): Record<string, T> {
 function readTable(): TableCache | null {
   const all = readAll<TableCache>(TABLE_KEY)
   const hit = all[currentUid.value]
+  // 旧版本只按 UID 存，可能已经写错目录。无已验证学号的记录一律不复用。
+  if (!ownsCampus() || !hit?.xh || hit.xh !== campus.jwXh || hit.xh !== campus.ownerXh) return null
   return hit?.home?.semesterId && Number.isFinite(hit.at) && Array.isArray(hit.table?.courses) ? hit : null
 }
 
 function writeTable(owner: string, v: TableCache) {
-  if (!owner || owner !== currentUid.value) return
+  if (!owner || owner !== currentUid.value || !ownsCampus() || v.xh !== campus.ownerXh || v.xh !== campus.jwXh) return
   try {
     const all = readAll<TableCache>(TABLE_KEY)
     all[owner] = v
@@ -91,11 +96,13 @@ export async function getSemesterTable(force = false): Promise<SemesterData> {
     assertCurrent()
     const prev = readTable()
     const sameSemester = prev?.home.semesterId === home.semesterId
-    writeTable(owner, { ...(sameSemester ? prev : {}), at: Date.now(), home, table })
+    writeTable(owner, { ...(sameSemester ? prev : {}), xh: cred.xh, at: Date.now(), home, table })
     return { home, table }
   }).catch(e => {
     assertCurrent()
-    if (sameWeek) return { home: hit.home, table: hit.table, stale: true }
+    if (!(e instanceof IdentityError) && sameWeek && readTable()?.xh === hit.xh) {
+      return { home: hit.home, table: hit.table, stale: true }
+    }
     throw e
   })
   pendingTable = request
@@ -181,7 +188,8 @@ export async function getWeek(weekOffset = 0, force = false): Promise<WeekData> 
   let exams: any[] = []
   try {
     exams = examThin((await examsForSemester(home, force)).exams)
-  } catch {
+  } catch (e) {
+    if (e instanceof IdentityError) throw e
     exams = []
   }
 

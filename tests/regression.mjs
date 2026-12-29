@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createServer } from 'vite'
 import { effectScope } from 'vue'
+import './jw-login.mjs'
 
 // 沿用构建用的 TS 转换及路径映射。只导入纯逻辑和状态，不启动应用或学校接口。
 const server = await createServer({
@@ -23,8 +24,14 @@ Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
   setItem: (key, value) => memory.set(key, String(value)),
   removeItem: key => memory.delete(key)
 }})
+// 旧版启动快照有 UID、学号和当前选择，但没有可信的 v3 身份。
+memory.set('erke.accounts.v1', JSON.stringify([{ id:'legacy', uid:'legacy', xh:'old', cookie:'demo' }]))
+memory.set('erke.current.v1', 'legacy')
+memory.set('erke.campus.v2', JSON.stringify({ legacy: { owner:'legacy', ownerXh:'old' } }))
 const accounts = await load('store/account')
-const { campus, saveCampus, clearAllCampus } = await load('store/campus')
+const { campus, saveCampus, clearAllCampus, canQuickSwitch, jwReady } = await load('store/campus')
+const { leavePageScope } = await load('modules/leave/cache')
+const { checkedIdentity, savedAccount, IdentityError } = await load('identity')
 const tickets = await load('core/auth/tickets')
 const { getSemesterTable, getWeek } = await load('modules/jw/cache')
 await server.close()
@@ -116,12 +123,57 @@ test('所有内置主题通过运行时校验', () => {
   }
 })
 
-const signIn = uid => accounts.upsertAccount({ uid, cookie: 'demo' })
+// 正常用例模拟核验完成后的状态，不能把仅有 UID 的旧记录当作已验证账号。
+const signIn = uid => {
+  const xh = 'student-' + uid
+  accounts.upsertAccount({ uid, xh, cookie: 'demo' })
+  saveCampus({ owner: uid, ownerXh: xh })
+}
+test('启动、直接切换和删除回退均不能激活未核验的旧账号，原资料保留', () => {
+  assert.equal(accounts.isLoggedIn.value, false)
+  assert.equal(canQuickSwitch('legacy'), false)
+  signIn('verified')
+  accounts.switchAccount('legacy')
+  assert.equal(accounts.currentUid.value, 'verified')
+  accounts.removeAccount('verified')
+  assert.equal(accounts.isLoggedIn.value, false)
+  assert.equal(accounts.accountOf('legacy').xh, 'old')
+  assert.equal(localStorage.getItem('userId'), null)
+  accounts.removeAccount('legacy')
+})
+test('登录按显示学号匹配；缺资料、所选学号不符、UID 已属于另一人都拒绝', () => {
+  signIn('one')
+  signIn('two')
+  const who = { xh: 'student-one', name: 'demo' }
+  assert.equal(savedAccount(accounts.accountState.accounts, ' student-one ').uid, 'one')
+  assert.throws(() => checkedIdentity('one', null, who.xh, 'one'), IdentityError)
+  assert.throws(() => checkedIdentity('one', who, 'student-two', 'two'), IdentityError)
+  assert.throws(() => checkedIdentity('two', who, who.xh, 'one'), IdentityError)
+  assert.equal(accounts.rebindUid('one', 'two', 'demo'), false)
+  assert.equal(accounts.currentUid.value, 'two')
+  accounts.removeAccount('two')
+  accounts.removeAccount('one')
+})
+test('删除非当前账号只清该人的校园数据，后续保存不会复活旧记录', () => {
+  signIn('removed')
+  signIn('kept')
+  const keys = ['erke.leave.cache.v1', 'erke.jw.xjw.v1', 'erke.dorm.v1']
+  for (const k of keys) localStorage.setItem(k, JSON.stringify({removed:1, kept:2}))
+  accounts.removeAccount('removed')
+  saveCampus({ jwError: '' })
+  assert.equal(accounts.currentUid.value, 'kept')
+  for (const k of [...keys, 'erke.campus.v3', 'erke.dorm.v1']) {
+    const entries = JSON.parse(localStorage.getItem(k))
+    assert.equal(entries.removed, undefined)
+    assert.ok(entries.kept)
+  }
+  accounts.removeAccount('kept')
+})
 test('删除当前账号时不能把它的教务凭据交给下一人；本人改绑仍能迁移', () => {
   signIn('A')
-  saveCampus({ xjwSess: 'table-A' })
+  saveCampus({ jwXh: 'student-A', xjwSess: 'table-A' })
   signIn('B')
-  saveCampus({ xjwSess: 'table-B' })
+  saveCampus({ jwXh: 'student-B', xjwSess: 'table-B' })
   accounts.removeAccount('B')
   assert.equal(campus.xjwSess, 'table-A')
   assert.equal(accounts.rebindUid('A','A2','demo'), true)
@@ -161,7 +213,9 @@ test('跨账号并发换票、切回原账号与乱序返回均不会串号', as
 })
 test('命中教务缓存后合并连续节次、保留间隔，跨周时不复用旧周次', async () => {
   signIn('course')
+  saveCampus({ jwXh: 'student-course', xjwSess: 'demo' })
   const record = {
+    xh: 'student-course',
     at: Date.now(), home:{ weekNo:3,semesterId:'term' },
     table:{courses:[{ name:'示例', byWeek:{ 3:[[1,2],[1,1],[1,2],[1,4]] } }]},
     examAt: Date.now(), exams:[{ name:'期末', past:false }]
@@ -176,6 +230,49 @@ test('命中教务缓存后合并连续节次、保留间隔，跨周时不复�
   record.at -= 7 * 86400000
   save()
   await assert.rejects(getSemesterTable(), /模块未就绪/)
+})
+
+test('未标学号及错误学号的教务缓存均不得命中，换票失败时也不回退', async () => {
+  signIn('mismatch')
+  saveCampus({ jwXh: 'student-mismatch', xjwSess: 'demo' })
+  assert.equal(jwReady(), true)
+  const record = { at:Date.now(), home:{ semesterId:'term' }, table:{ courses:[] } }
+  for (const xh of [undefined, 'someone-else']) {
+    localStorage.setItem('erke.jw.xjw.v1', JSON.stringify({ mismatch: { ...record, xh } }))
+    await assert.rejects(getSemesterTable(), /模块未就绪/)
+    await assert.rejects(getSemesterTable(true), /模块未就绪/)
+  }
+  saveCampus({ jwXh: 'someone-else' })
+  assert.equal(jwReady(), false)
+})
+
+test('请假列表早到、并行请求晚到，A→B 和 A→B→A 均不能覆盖缓存', async () => {
+  const key = 'erke.leave.cache.v1'
+  signIn('A')
+  const page = leavePageScope()
+  const value = { info: {no:'student-A'}, rows:[{id:'A-only'}], cond:null }
+  localStorage.setItem(key, JSON.stringify({ A:value }))
+  assert.equal(page.read(), null)
+  page.write({ ...value, info:{ no:'student-B' } })
+  assert.equal(page.read(), null)
+  page.write(value)
+  assert.deepEqual(page.read().rows, value.rows)
+  let finish
+  const slow = new Promise(resolve => { finish = resolve })
+  const all = Promise.allSettled([Promise.resolve(value), slow])
+  await new Promise(resolve => setImmediate(resolve))
+  signIn('B')
+  const b = leavePageScope()
+  b.write({ info: { no:'student-B' }, rows:[{id:'B-only'}], cond:null })
+  const before = localStorage.getItem(key)
+  finish('done')
+  const [list] = await all
+  assert.equal(list.status, 'fulfilled')
+  assert.throws(() => page.write(list.value), /账号已切换/)
+  accounts.switchAccount('A')
+  assert.equal(accounts.currentUid.value, 'A')
+  assert.throws(() => page.write(list.value), /账号已切换/)
+  assert.equal(localStorage.getItem(key), before)
 })
 
 test('退出登录清掉教务课表、请假与宿舍定位缓存', () => {

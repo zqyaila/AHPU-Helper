@@ -155,6 +155,7 @@ router.afterEach((to, from) => {
   const pos = readHistoryPos()
   if (to.path !== from.path) {
     if (to.meta.tab && from.meta.tab) {
+      // 底栏栏目间切换不做长动画
       navTransition.value = 'nav-fade'
     } else if (pos != null && lastHistoryPos != null && pos > lastHistoryPos) {
       navTransition.value = 'nav-forward'

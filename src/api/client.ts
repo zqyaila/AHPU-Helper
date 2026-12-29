@@ -123,14 +123,17 @@ function normalize(data: any, status: number): any {
  */
 export async function req<T = any>(path: string, o: ReqOptions = {}): Promise<T> {
   const assertCurrent = accountGuard()
+  const guardedSend = async (options: ReqOptions) => {
+    const result = await send<T>(path, options)
+    assertCurrent()
+    return result
+  }
   try {
-    return await send<T>(path, o)
+    return await guardedSend(o)
   } catch (e) {
     if (!(e instanceof SessionExpiredError) || !NATIVE || o.retried) throw e
     assertCurrent()
-    // 替别人发请求时也试着救一次：静默登录换出来的票如果是**他**的，
-    // 就正好能重放；如果是别人的，reloginFor 不会乱动当前账号，只会失败。
-    // 这条是「共同报名/签到不用手动检查其他账号登录状态」的基础。
+    // 切号后旧请求不得再重放，或把结果交给新页面。
     const target = o.uid || currentUid.value
     // 这次请求代表谁：不是当前账号时，失败也不该把界面跳到登录页
     const isSelf = !o.uid || o.uid === currentUid.value
@@ -138,12 +141,13 @@ export async function req<T = any>(path: string, o: ReqOptions = {}): Promise<T>
     // 不加 force：失败后短时间内不再重复（一屏十几个请求同时失效时，
     // 只有第一个去救，其余直接失败，避免连续弹登录窗口）
     const r = await reloginFor(target, { force: false, interactive: true })
+    assertCurrent()
     if (!r.ok) {
       // 别的请求可能刚好把会话续上了（我们只是被判了冷却/抢不到窗口）：
       // 只要这个账号的 cookie 已经换过，就直接用新的重放一次，不要惊动用户。
       const fresh = accountOf(target)?.cookie || ''
       if (fresh && fresh !== cookieBefore) {
-        return await send<T>(path, { ...o, cookie: fresh, uid: target, retried: true })
+        return await guardedSend({ ...o, cookie: fresh, uid: target, retried: true })
       }
       // ① 只是「抢不到窗口 / 刚失败还在冷却」：另一个请求正在走重登流程。
       //    这时候把用户踢到登录页是最糟的——他正看着重登窗口，界面却在背后换了页。
@@ -167,7 +171,7 @@ export async function req<T = any>(path: string, o: ReqOptions = {}): Promise<T>
     const replayUid = r.uid || target
     const cookie = accountOf(replayUid)?.cookie || ''
     if (!cookie) throw e
-    return await send<T>(path, { ...o, cookie, uid: replayUid, retried: true })
+    return await guardedSend({ ...o, cookie, uid: replayUid, retried: true })
   }
 }
 

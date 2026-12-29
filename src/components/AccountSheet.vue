@@ -8,6 +8,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { accountState, currentAccount, switchAccount } from '@/store/account'
+import { canQuickSwitch } from '@/store/campus'
 import { multiUser } from '@/env'
 
 const props = defineProps<{ open: boolean; anchor?: HTMLElement | null }>()
@@ -48,6 +49,11 @@ function close() {
 function pick(id: string) {
   if (!multiUser()) {
     close()
+    return
+  }
+  if (!canQuickSwitch(id)) {
+    close()
+    router.push({ path: '/login', query: { expired: '1', selectUid: id } })
     return
   }
   // switchAccount 会同步通知各 store 重载，首页自己会刷新，这里只管收面板

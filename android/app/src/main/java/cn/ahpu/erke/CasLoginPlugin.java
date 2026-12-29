@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.CookieManager;
+import android.webkit.ValueCallback;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -13,6 +14,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -177,10 +179,7 @@ public class CasLoginPlugin extends Plugin {
     }
 
     /**
-     * 网页层确认「同一个学号、换了 uid」之后补充绑定。
-     *
-     * 这种迁移发生在登录成功之后：checkUrl 里按 expectXh 比对时 uid 还是旧口径，
-     * 没绑上；迁移完成后由 JS 补一句，下次按新 uid 打开窗口才能预填。
+     * 仅在网页层核对本次服务端身份后更新绑定。
      */
     @PluginMethod
     public void bindUid(PluginCall call) {
@@ -276,73 +275,54 @@ public class CasLoginPlugin extends Plugin {
      * 关键在「等到真的清干净再返回」：`removeAllCookies` 是**异步**的，
      * 调用完立刻开窗口，Cookie 桶里可能还留着上一个人的 CASTGC，
      * 于是窗口一闪就被放行成别人 —— 用户看到的就是「点了登录，进的还是另一个账号」。
-     * 这里清两轮 + 轮询确认，必要时让 Activity 再清一次（forceClear）。
+     * 以 WebView 回调与读取结果为准，不清除包含收藏和设置的 WebStorage。
      */
     @PluginMethod
     public void clearSession(PluginCall call) {
-        final PluginCall once = call;
-        if (clearing) {
-            // 已经有一轮在清：直接告诉调用方「已处理」，别叠加
+        new Handler(Looper.getMainLooper()).post(() -> clearForSwitch(clean -> {
             JSObject ret = new JSObject();
-            ret.put("clean", true);
+            ret.put("clean", clean);
             call.resolve(ret);
+        }));
+    }
+
+    /** 只在主线程调用。回调的布尔值是“是否删过”，空桶也可能返回 false。 */
+    static void clearForSwitch(ValueCallback<Boolean> done) {
+        if (clearing) {
+            done.onReceiveValue(false);
             return;
         }
         clearing = true;
+        Handler ui = new Handler(Looper.getMainLooper());
+        AtomicBoolean completed = new AtomicBoolean();
+        Runnable timeout = () -> {
+            if (!completed.compareAndSet(false, true)) return;
+            clearing = false;
+            done.onReceiveValue(false);
+        };
+        ui.postDelayed(timeout, 5000);
         try {
             CookieManager cm = CookieManager.getInstance();
-            cm.setAcceptCookie(true);
-            wipeCookies(cm);
-            // 绝对不能调 WebStorage.deleteAllData()：
-            // 它删的是**整个 App 的 WebView localStorage**，账号、收藏、设置、
-            // 提醒、成绩单缓存全在里面。以前每清一次登录态就把用户收藏清空一次，
-            // 表现正是「切个账号/重登一下，收藏就莫名其妙全没了」。
-            // 认证中心的登录态只存在 Cookie（CASTGC）里，清 Cookie 就够了。
-            cm.flush();
-        } catch (Exception e) {
-            clearing = false;
-            call.reject("清理登录状态失败：" + e.getMessage());
-            return;
-        }
-
-        final Handler ui = new Handler(Looper.getMainLooper());
-        ui.postDelayed(() -> {
-            boolean clean;
-            try {
-                CookieManager cm = CookieManager.getInstance();
-                wipeCookies(cm);
-                cm.flush();
-                clean = cookieGone(cm);
-            } catch (Throwable t) {
-                clean = false;
-            }
-            clearing = false;
-            JSObject ret = new JSObject();
-            ret.put("clean", clean);
-            once.resolve(ret);
-        }, 420);
-    }
-
-    private static void wipeCookies(CookieManager cm) {
-        try {
-            cm.removeSessionCookies(null);
-        } catch (Throwable ignored) {
-            // 老版本 WebView 没有这个方法
-        }
-        try {
-            cm.removeAllCookies(null);
-        } catch (Throwable ignored) {
-            // 继续用下一轮兜
+            cm.removeAllCookies(ignored -> {
+                if (!completed.compareAndSet(false, true)) return;
+                ui.removeCallbacks(timeout);
+                clearing = false;
+                done.onReceiveValue(cookieGone(cm));
+            });
+        } catch (RuntimeException e) {
+            ui.removeCallbacks(timeout);
+            timeout.run();
         }
     }
 
     private static boolean cookieGone(CookieManager cm) {
         try {
-            String a = cm.getCookie("http://ids.ahpu.edu.cn");
-            String b = cm.getCookie("http://2ndc.ahpu.edu.cn");
-            return blank(a) && blank(b);
+            cm.flush();
+            return blank(cm.getCookie("https://ids.ahpu.edu.cn/authserver/login"))
+                    && blank(cm.getCookie("https://2ndc.ahpu.edu.cn/yb/"))
+                    && blank(cm.getCookie("http://2ndc.ahpu.edu.cn/login_ahpu.jsp"));
         } catch (Throwable t) {
-            return true;
+            return false;
         }
     }
 

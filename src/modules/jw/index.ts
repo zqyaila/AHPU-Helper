@@ -9,16 +9,30 @@ import { registerTicketProvider } from '@/core/auth/tickets'
 import { moduleEnabled } from '@/core/module/prefs'
 import type { JwHomeService } from '@/core/contracts/jw'
 import { campus, jwReady, saveCampus } from '@/store/campus'
-import { currentAccount } from '@/store/account'
-import { xjwLogin, type JwCred } from './api'
+import { accountGuard, currentAccount } from '@/store/account'
+import { IdentityError } from '@/identity'
+import { getJwStudentNo, xjwLogin, type JwCred } from './api'
 import { getWeek, mondayOf } from './cache'
 
-function owner(): string {
-  return currentAccount.value?.uid || campus.owner || ''
+async function verifiedJw(castgc: string) {
+  const assertCurrent = accountGuard()
+  const xh = currentAccount.value?.xh?.trim()
+  if (!xh) throw new IdentityError('二课学号未确认，请先登录二课')
+  // 只复用已核验账号的通道偏好，不复用旧会话；换网后另一通道仍可兜底。
+  const directFirst = campus.jwXh === xh && campus.xjwVia === 'direct'
+  const cred = await xjwLogin(castgc, directFirst)
+  assertCurrent()
+  const actual = await getJwStudentNo(cred)
+  assertCurrent()
+  if (!actual) throw new IdentityError('无法从教务核实学号，暂不显示教务数据')
+  if (actual !== xh || actual !== currentAccount.value?.xh?.trim()) {
+    throw new IdentityError('教务学号与二课不一致，已停止加载。请重新选择账号登录')
+  }
+  return { ...cred, xh: actual }
 }
 
-function currentCred(): JwCred {
-  return { cookie: campus.xjwSess || '', via: campus.xjwVia === 'webvpn' ? 'webvpn' : undefined }
+function currentCred(): JwCred & { xh: string } {
+  return { cookie: campus.xjwSess, via: campus.xjwVia === 'webvpn' ? 'webvpn' : undefined, xh: campus.jwXh }
 }
 
 export default defineModule({
@@ -43,9 +57,9 @@ export default defineModule({
       label: '教务',
       ready: jwReady,
       get: currentCred,
-      exchange: xjwLogin,
+      exchange: verifiedJw,
       commit: (cred, castgc) => {
-        saveCampus({ owner: owner(), castgc, xjwSess: cred.cookie, xjwVia: cred.via || 'direct', jwError: '' })
+        saveCampus({ castgc, jwXh: cred.xh, xjwSess: cred.cookie, xjwVia: cred.via || 'direct', jwError: '' })
       },
       reportError: (message, castgc) => saveCampus({ castgc, jwError: message })
     })

@@ -10,7 +10,7 @@ import { useRouter } from 'vue-router'
 import { getHome } from './cache'
 import { moduleEnabled } from '@/core/module/prefs'
 import { currentAccount, currentUid } from '@/store/account'
-import { campus } from '@/store/campus'
+import { campus, jwReady } from '@/store/campus'
 
 const router = useRouter()
 const source = useResource<Awaited<ReturnType<typeof getHome>> | null>(null)
@@ -47,9 +47,8 @@ const entries = computed(() => {
     <header class="hd campus-head">
       <div class="hd-l">
         <h1>教务系统</h1>
-        <p v-if="acc?.name || campus.name" class="who">
-          {{ acc?.name || campus.name }}
-          <template v-if="acc?.xh || campus.no"> · {{ acc?.xh || campus.no }}</template>
+        <p v-if="acc" class="who">
+          {{ acc.name || '当前账号' }} · {{ jwReady() ? '教务已核验 ' + campus.jwXh : '教务身份待核验' }}
         </p>
       </div>
       <button class="icon-btn" :disabled="loading" aria-label="刷新" @click="reload">

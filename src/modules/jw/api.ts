@@ -12,6 +12,7 @@ import { parseAfter, parseJsLiteral } from './jslit'
 
 const CAS = 'http://ids.ahpu.edu.cn/authserver/login'
 const CAS_TLS = 'https://ids.ahpu.edu.cn/authserver/login'
+const CAS_ORIGINS = new Set([new URL(CAS).origin, new URL(CAS_TLS).origin])
 const ORIGIN = 'http://xjwxt.ahpu.edu.cn'
 const BASE = ORIGIN + '/ahpu'
 const LOGIN_URL = BASE + '/login.action'
@@ -102,23 +103,21 @@ function cell(s?: string): string {
 
 /* ---------------- 登录 ---------------- */
 
-/**
- * 用统一认证的 CASTGC 换 xjwxt 的会话：
- *   GET ids CAS login?service=…/ahpu/login.action（带 CASTGC）
- *     → 302 …/ahpu/login.action?ticket=ST-…
- *     → 302 …/login.action;jsessionid=…（下发 JSESSIONID / GSESSIONID / srv_id）
- *     → 302 loginExt → homeExt 200（会话建立）
- */
+/** 原生异常可能含完整 URL（包括认证参数），只向界面和本地错误记录提供分类。 */
 function netReason(e: any): string {
-  return String(e?.message || e || '未知错误')
-    .replace(/^[A-Za-z.]+Error:\s*/, '')
-    .slice(0, 120)
+  const message = String(e?.message || e || '')
+  if (/timeout|timed out|超时/i.test(message)) return '请求超时'
+  if (/ssl|certificate|handshake|证书/i.test(message)) return 'TLS 连接失败'
+  if (/unknownhost|unable to resolve|dns/i.test(message)) return '域名解析失败'
+  if (/仅 App 内可用/.test(message)) return '仅 App 内可用'
+  return '网络请求失败'
 }
 
-/** 单跳请求：连不上时把站点名和原始原因写清楚，方便分辨是哪一段出的问题 */
+/** 单跳请求。 */
 async function hopOnce(url: string, jar: CookieJar, who: string, headers: Record<string, string> = {}): Promise<Res> {
+  let response: Res
   try {
-    return await request({
+    response = await request({
       url,
       jar,
       follow: false,
@@ -131,6 +130,92 @@ async function hopOnce(url: string, jar: CookieJar, who: string, headers: Record
   } catch (e: any) {
     throw new Error(`连不上${who}（${new URL(url).host}）：${netReason(e)}`)
   }
+  if (!Number.isInteger(response.status) || response.status < 100 || response.status > 599) {
+    throw new Error(`${who}未收到有效状态码`)
+  }
+  return response
+}
+
+function loginRedirect(location: string, base: string): URL {
+  try {
+    const next = new URL(location, base)
+    if (!next.username && !next.password) return next
+  } catch { /* 不回显带参数的原始 URL */ }
+  throw new Error('登录跳转地址无效')
+}
+
+/** 只展示已知页面名，不输出查询参数、路径会话标识或网关前缀。 */
+function pageName(url: URL): string {
+  return /\/(homeExt|loginExt|login)\.action(?:;|$)/i.exec(url.pathname)?.[1] || '其他页面'
+}
+
+/** 两条通道共用落地判定。每次调用只用本次登录创建的 jar，业务层还要核实学号。 */
+async function finishLogin(start: URL, jar: CookieJar, via: 'direct' | 'webvpn'): Promise<JwCred> {
+  const vpn = via === 'webvpn'
+  const label = vpn ? 'WebVPN 教务' : '教务'
+  const limit = vpn ? 16 : 12
+  const referer = (vpn ? WV : ORIGIN) + '/'
+  const visits = new Map<string, number>()
+  let url = start
+  let sawCookie = false
+  let lastStatus = 0
+  for (let n = 1; n <= limit; n++) {
+    const target = url.href
+    const before = jar.header(target)
+    const r = await hopOnce(target, jar, label, { Referer: referer })
+    lastStatus = r.status
+    const page = `${pageName(url)}，第 ${n} 跳`
+    if (url.origin === ORIGIN && r.headers['set-cookie']) sawCookie = true
+    if (r.status >= 300 && r.status < 400) {
+      const location = r.headers.location
+      if (!location) throw new Error(`${label} HTTP ${r.status} 缺少跳转地址（${page}）`)
+      let next = loginRedirect(location, target)
+      if (vpn && next.origin === ORIGIN) next = new URL(WV_XJW + next.pathname + next.search)
+      const inChannel = vpn ? next.origin === WV || next.origin === WV_GATE : next.origin === ORIGIN
+      if (!inChannel && !CAS_ORIGINS.has(next.origin)) {
+        throw new Error(`${label}跳转到了非预期站点（${page}）`)
+      }
+      // 同一页可能回访多次；仅累计 Cookie 不变且起点、终点均相同的跳转。
+      if (jar.header(target) !== before) visits.clear()
+      else {
+        const edge = target + '\n' + next.href
+        const count = (visits.get(edge) || 0) + 1
+        if (count >= 3) throw new Error(`${label}重复跳转（${page}，HTTP ${r.status}）`)
+        visits.set(edge, count)
+      }
+      // 兼容直连容器的 URL 重写，只认本站路径、完整标识，不伪造另一种 Cookie。
+      if (!vpn && next.origin === ORIGIN && !jar.get(BASE, 'JSESSIONID') && !jar.get(BASE, 'GSESSIONID')) {
+        const sid = /;jsessionid=([\w.-]+)(?:;|\/|$)/i.exec(next.pathname)
+        if (sid && !/(?:^|,\s*)(?:JSESSIONID|GSESSIONID)=/.test(r.headers['set-cookie'] || '')) {
+          jar.seed(BASE, { JSESSIONID: sid[1] })
+          visits.clear()
+        }
+      }
+      url = next
+      continue
+    }
+    // 先检查真实 HTTP 状态和登录页，不能被「缺 Cookie」盖掉 403 等错误。
+    if (r.status !== 200) throw new Error(`${label}登录失败 HTTP ${r.status}（${page}）`)
+    const text = r.data || ''
+    if (/name=["']pwd["']|id=["']pwd["']|统一身份认证平台/.test(text)) {
+      throw new Error(`${label}登录被弹回统一认证登录页（CASTGC 可能已过期）`)
+    }
+    const ownPage = vpn ? url.origin === WV || url.origin === WV_GATE : url.origin === ORIGIN
+    if (!ownPage || !text.trim()) throw new Error(`${label}登录未到达有效页面（${page}，HTTP 200）`)
+    if (vpn) {
+      if (!/homeExt|快捷入口|stdElectCourse|myPlan|courseTable/.test(url.pathname + '\n' + text)) {
+        throw new Error(`WebVPN 教务登录没有完成（${page}）`)
+      }
+      if (!jar.get(WV_XJW, 'access_token')) throw new Error('WebVPN 网关 Cookie 丢失')
+      return { cookie: jar.header(WV_XJW), via }
+    }
+    if (!jar.get(BASE, 'JSESSIONID') && !jar.get(BASE, 'GSESSIONID')) {
+      const reason = sawCookie ? '有 Set-Cookie，但无有效教务会话' : '未收到教务 Set-Cookie'
+      throw new Error(`教务登录失败：${reason}（${page}，HTTP 200）`)
+    }
+    return { cookie: jar.header(BASE), via }
+  }
+  throw new Error(`${label}跳转达到 ${limit} 次上限（最后响应 HTTP ${lastStatus}）`)
 }
 
 /**
@@ -167,41 +252,9 @@ async function xjwLoginDirect(castgc: string): Promise<JwCred> {
     if (first.status === 200) throw new Error('CASTGC 已失效（统一认证返回了登录页）')
     throw new Error(`统一认证没有返回 ticket（HTTP ${first.status}）`)
   }
-  if (!/xjwxt\.ahpu\.edu\.cn/.test(st)) throw new Error('统一认证没有跳回教务系统：' + st.slice(0, 80))
-
-  let url = new URL(st, casUrl).toString()
-  let last: Res | null = null
-  let landed = url
-  for (let n = 0; n < 12; n++) {
-    const r = await hopOnce(url, jar, '教务系统', { Referer: ORIGIN + '/' })
-    if (r.status >= 500) throw new Error(`教务服务异常 HTTP ${r.status}`)
-    landed = url
-    // 会话 id 也可能走 URL 重写（;jsessionid=…），CapacitorHttp 不会把它变成 Cookie
-    const sid = /;jsessionid=([0-9A-Za-z]+)/i.exec(url)
-    if (sid && !/JSESSIONID=/.test(jar.header(BASE + '/'))) {
-      jar.seed(BASE + '/', { JSESSIONID: sid[1], GSESSIONID: sid[1] })
-    }
-    const loc = r.headers.location || ''
-    if (r.status >= 300 && r.status < 400 && loc) {
-      url = new URL(loc, url).toString()
-      continue
-    }
-    last = r
-    break
-  }
-
-  const cookie = jar.header(BASE + '/')
-  if (!/JSESSIONID=|GSESSIONID=/.test(cookie)) {
-    throw new Error(`教务登录失败：没有拿到会话 Cookie（最后停在 ${landed.slice(0, 100)}）`)
-  }
-  if (!last || last.status >= 400) {
-    throw new Error(`教务登录失败 HTTP ${last ? last.status : 0}（${landed.slice(0, 100)}）`)
-  }
-  const text = last.data || ''
-  if (/name=["']pwd["']|id=["']pwd["']|统一身份认证平台/.test(text)) {
-    throw new Error('教务登录被弹回统一认证登录页（CASTGC 可能已过期）')
-  }
-  return { cookie, via: 'direct' }
+  const start = loginRedirect(st, casUrl)
+  if (start.origin !== ORIGIN) throw new Error('统一认证没有跳回教务系统')
+  return finishLogin(start, jar, 'direct')
 }
 
 /* ---------------- WebVPN 通道（校外免校园网） ---------------- */
@@ -244,9 +297,9 @@ async function xjwLoginViaWebvpn(castgc: string): Promise<JwCred> {
             ticket = decodeURIComponent(m[1])
             break
           }
-          const next = new URL(loc, url).toString()
-          if (!/ids\.ahpu\.edu\.cn/.test(next)) throw new Error('统一认证没有返回 WebVPN 票据')
-          url = next
+          const next = loginRedirect(loc, url)
+          if (!CAS_ORIGINS.has(next.origin)) throw new Error('统一认证没有返回 WebVPN 票据')
+          url = next.href
           continue
         }
         if (r.status === 200) throw new Error('CASTGC 已失效（统一认证返回了登录页）')
@@ -267,79 +320,56 @@ async function xjwLoginViaWebvpn(castgc: string): Promise<JwCred> {
     if (jar.get(WV_GATE + '/', 'access_token')) break
     const loc = r.headers.location || ''
     if (!loc) break
-    url = new URL(loc, url).toString()
-    if (!/webvpn\.ahpu\.edu\.cn/.test(url)) break
+    const next = loginRedirect(loc, url)
+    if (next.origin !== WV_GATE && next.origin !== WV) break
+    url = next.href
   }
   if (!jar.get(WV_GATE + '/', 'access_token')) throw new Error('WebVPN 登录失败：没有拿到 access_token')
 
-  // 4) 把 CASTGC 塞进网关侧的 ids Cookie 罐
+  // 4) 同步失败时网关仍可能有本次的有效状态；只有后续失败才附加诊断。
+  let syncProblem = ''
   try {
     const val = encodeURIComponent(`CASTGC=${castgc};path=/authserver`)
-    await request({
+    const sync = await request({
       url: `${WV}/webvpn/setcookie?domain=ids.ahpu.edu.cn&value=${val}`,
       method: 'POST',
       jar,
       follow: false,
       headers: { 'User-Agent': BROWSER_UA, Accept: '*/*', Origin: WV, Referer: WV + '/' }
     })
+    if (sync.status < 200 || sync.status >= 300) syncProblem = sync.status > 0 ? `HTTP ${sync.status}` : '无有效响应'
   } catch {
-    /* 同步失败时下面的登录页校验会给出明确报错 */
+    syncProblem = '网络请求失败'
   }
 
   // 5) 网关下打开教务 login.action，由网关自己完成 xjwxt 的 CAS 换票
-  let cur = WV_XJW + '/ahpu/login.action?enlink-vpn'
-  let last: Res | null = null
-  let landed = cur
-  for (let n = 0; n < 16; n++) {
-    const r = await hopOnce(cur, jar, 'WebVPN 教务', { Referer: WV + '/' })
-    if (r.status >= 500) throw new Error(`教务服务异常 HTTP ${r.status}`)
-    landed = cur
-    const loc = r.headers.location || ''
-    if (r.status >= 300 && r.status < 400 && loc) {
-      let next = new URL(loc, cur).toString()
-      // 正常情况下网关会把上游 Location 改写成反代地址；万一没改写就自己换回网关路径
-      if (next.startsWith(ORIGIN)) next = WV_XJW + next.slice(ORIGIN.length)
-      cur = next
-      continue
-    }
-    last = r
-    break
+  try {
+    return await finishLogin(new URL(WV_XJW + '/ahpu/login.action?enlink-vpn'), jar, 'webvpn')
+  } catch (e: any) {
+    if (!syncProblem) throw e
+    throw new Error(`${e.message}；网关同步：${syncProblem}`)
   }
-  const text = last?.data || ''
-  if (!last || last.status >= 400) {
-    throw new Error(`WebVPN 教务登录失败 HTTP ${last ? last.status : 0}（最后停在 ${landed.slice(0, 100)}）`)
-  }
-  if (/name=["']pwd["']|id=["']pwd["']|统一身份认证平台/.test(text)) {
-    throw new Error('WebVPN 教务登录被弹回统一认证登录页（CASTGC 可能已过期）')
-  }
-  if (!/homeExt|快捷入口|stdElectCourse|myPlan|courseTable/.test(cur + '\n' + text)) {
-    throw new Error(`WebVPN 教务登录没有完成（最后停在 ${landed.slice(0, 100)}）`)
-  }
-  const cookies = jar.header(WV_XJW + '/')
-  if (!/access_token=/.test(cookies)) throw new Error('WebVPN 网关 Cookie 丢失（没有 access_token）')
-  return { cookie: cookies, via: 'webvpn' }
 }
 
 /**
- * 教务登录：优先走 WebVPN 网关（校外不连校园网也能进），失败再退回校园网直连。
+ * 上一次已核验直连成功时优先直连；未知网络仍先走网关。两条通道只串行尝试。
  * 认证票据类错误（CASTGC 失效）原样抛出，方便上层触发静默续登。
  */
-export async function xjwLogin(castgc: string): Promise<JwCred> {
-  let wvErr: any = null
-  try {
-    return await xjwLoginViaWebvpn(castgc)
-  } catch (e: any) {
-    wvErr = e
+export async function xjwLogin(castgc: string, directFirst = false): Promise<JwCred> {
+  const order = directFirst ? [xjwLoginDirect, xjwLoginViaWebvpn] : [xjwLoginViaWebvpn, xjwLoginDirect]
+  const failures: string[] = []
+  let authError: Error | undefined
+  for (const login of order) {
+    try {
+      return await login(castgc)
+    } catch (e: any) {
+      const message = String(e?.message || '未知错误')
+      if (/CASTGC/.test(message)) authError = e
+      failures.push(`${login === xjwLoginDirect ? '校园网直连' : 'WebVPN 通道'}（${message}）`)
+    }
   }
-  try {
-    return await xjwLoginDirect(castgc)
-  } catch (e: any) {
-    const wm = String(wvErr?.message || wvErr || '未知错误')
-    const dm = String(e?.message || e || '未知错误')
-    if (/CASTGC|ticket|统一认证/.test(wm)) throw wvErr
-    if (/CASTGC|ticket|统一认证/.test(dm)) throw e
-    throw new Error(`连不上教务：WebVPN 通道（${wm}）；校园网直连（${dm}）`)
-  }
+  if (authError) throw authError
+  throw new Error('连不上教务：' + failures.join('；'))
 }
 
 /* ---------------- 请求 ---------------- */
@@ -764,18 +794,33 @@ export interface PlanData {
   categories: PlanCategory[]
 }
 
-export async function getPlan(cred: JwCred): Promise<PlanData> {
-  const r = await xjwFetch(cred, '/myPlanCompl!innerIndex.action', { referer: BASE + '/homeExt.action' })
-  const html = r.data
+function planInfo(html: string): Record<string, string> {
   const info: Record<string, string> = {}
-  const infoHtml = /<table[^>]*class="infoTable"[^>]*>([\s\S]*?)<\/table>/i.exec(html)?.[1] || ''
+  const infoHtml = /<table\b[^>]*\sclass\s*=\s*["'][^"']*\binfoTable\b[^"']*["'][^>]*>([\s\S]*?)<\/table>/i.exec(html)?.[1] || ''
   for (const row of rowsOf(infoHtml)) {
     for (let i = 0; i + 1 < row.length; i += 2) {
-      const k = cell(row[i]).replace(/[:：]\s*$/, '')
+      const k = cell(row[i]).replace(/[:：]$/, '').replace(/\s/g, '')
       const v = cell(row[i + 1])
+      if (k === '学号' && k in info && info[k] !== v) return {}
       if (k && !(k in info)) info[k] = v
     }
   }
+  return info
+}
+
+function planPage(cred: JwCred) {
+  return xjwFetch(cred, '/myPlanCompl!innerIndex.action', { referer: BASE + '/homeExt.action' })
+}
+
+/** 复用“计划完成情况”的本人信息区。验证阶段不解析或缓存课程、成绩。 */
+export async function getJwStudentNo(cred: JwCred): Promise<string> {
+  const { data } = await planPage(cred)
+  return planInfo(data)['学号'] || ''
+}
+
+export async function getPlan(cred: JwCred): Promise<PlanData> {
+  const { data: html } = await planPage(cred)
+  const info = planInfo(html)
   const categories: PlanCategory[] = []
   const formHtml = /<table[^>]*class="formTable"[^>]*>([\s\S]*?)<\/table>/i.exec(html)?.[1] || html
   const trRe = /<tr([^>]*)>([\s\S]*?)<\/tr>/gi

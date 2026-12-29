@@ -127,26 +127,17 @@ public class CasLoginActivity extends Activity {
             }
         });
 
-        // 开窗口前再抹一次：JS 侧虽然已经调过 clearSession，但那边是异步的，
-        // 而 Activity 是紧接着启动的——只要还留着上一个人的 CASTGC，
-        // CAS 就会直接放行成那个人，用户连输账号的机会都没有。
+        // 不能用延时猜测异步清理是否完成。未确认清理成功时绝不加载登录页。
         if (forceClear) {
-            try {
-                cm.setAcceptCookie(true);
-                cm.removeAllCookies(null);
-                cm.flush();
-            } catch (Throwable ignored) {
-                // 清不掉也照开，下面 uid 校验会兜住
-            }
-            ui.postDelayed(() -> {
-                try {
-                    cm.removeAllCookies(null);
-                    cm.flush();
-                } catch (Throwable ignored) {
-                    // 同上
+            CasLoginPlugin.clearForSwitch(clean -> {
+                if (isFinishing() || isDestroyed() || web == null) return;
+                if (!clean) {
+                    CasLoginPlugin.deliver(null, null, "未能退出上一个账号，未切换，请重试", null, gen);
+                    finish();
+                    return;
                 }
                 web.loadUrl(ENTRY);
-            }, 380);
+            });
         } else {
             web.loadUrl(ENTRY);
         }
@@ -422,7 +413,7 @@ public class CasLoginActivity extends Activity {
                 // 别人的学号密码填进表单，于是「怎么登都是另一个账号」永远绕不出来。
                 boolean same = expectXh.isEmpty() || sub.isEmpty() || expectXh.equalsIgnoreCase(sub);
                 if (same && !sub.isEmpty()) {
-                    Creds.bind(this, uid, sub);
+                    // 绑定延后到二课服务端学号核验通过；回跳本身不能证明身份。
                     // 这次真的登进去了，说明密码是对的：之前记的「密码不对 /
                     // 自动登录失败」全部作废，下次会话过期还能继续自动登。
                     Creds.clearBad(this, sub);

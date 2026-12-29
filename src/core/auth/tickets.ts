@@ -11,7 +11,8 @@
  */
 import { Capacitor } from '@capacitor/core'
 import { CasLogin } from '@/core/native'
-import { campus, saveCampus, clearCampus, jwReady, leaveReady } from '@/store/campus'
+import { IdentityError } from '@/identity'
+import { campus, saveCampus, clearCampus, jwReady, leaveReady, ownsCampus } from '@/store/campus'
 import { accountGuard, currentAccount, onAccountSwitch } from '@/store/account'
 import { onReloginSuccess, reloginFor } from '@/session'
 
@@ -40,7 +41,7 @@ export function registerTicketProvider<T>(p: TicketProvider<T>): void {
   else providers.push(p)
 }
 
-/** 从原生 WebView 的 CookieManager 读 CASTGC */
+/** 仅用于诊断展示：读取原生 WebView 里此刻的 CASTGC，不能作为账号身份依据。 */
 export async function readCastgc(): Promise<string> {
   if (!NATIVE) return ''
   try {
@@ -51,44 +52,23 @@ export async function readCastgc(): Promise<string> {
   }
 }
 
-/**
- * 取当前可用的 CASTGC：以认证中心 WebView 里的为准。
- *
- * 缓存里有也不直接用：重新登录换了新票据后，旧缓存会让换票一直报「CASTGC 已失效」。
- */
+/** 只能使用本次核验成功后保存到该账号的记录，不从此刻设备的全局窗口认领。 */
 export async function getCastgc(): Promise<string> {
-  const assertCurrent = accountGuard()
-  const live = await readCastgc()
-  assertCurrent()
-  if (live) {
-    if (live !== campus.castgc) saveCampus({ castgc: live })
-    return live
-  }
-  return campus.castgc || ''
+  return ownsCampus() ? campus.castgc : ''
 }
 
-/** 拿 CASTGC：短等 Cookie 落盘；真没有就用记住的密码静默续一次认证中心会话 */
 async function ensureCastgc(): Promise<string> {
   const assertCurrent = accountGuard()
-  let castgc = await getCastgc()
-  for (let i = 0; i < 3 && !castgc; i++) {
-    await sleep(300)
-    assertCurrent()
-    castgc = await getCastgc()
-  }
-  assertCurrent()
-  if (castgc) return castgc
-
   const uid = currentAccount.value?.uid
-  if (uid) {
+  const ticket = await getCastgc()
+  assertCurrent()
+  if (ticket) return ticket
+  if (uid && NATIVE) {
     const r = await reloginFor(uid).catch(() => null)
     assertCurrent()
-    if (r?.ok) {
-      castgc = await getCastgc()
-      if (castgc) return castgc
-    }
+    if (r?.ok && r.uid === uid && ownsCampus() && campus.castgc) return campus.castgc
   }
-  throw new Error('没有统一认证票据（CASTGC）：请在登录页重新登录一次')
+  throw new IdentityError('尚未验证当前账号的校园身份，请在登录页点选此账号完成认证')
 }
 
 function msgOf(e: any): string {
@@ -100,51 +80,54 @@ const CASTGC_ERR = /CASTGC|没有跳转|没有拿到 ticket|没有统一认证�
 /** 会话本身失效类报错，换票重试才有机会；其它报错重试没用 */
 const SESSION_ERR = /会话|失效|过期|CASTGC|统一认证票据|重新登录|HTTP 401|HTTP 403/
 
-function owner(): string {
-  return currentAccount.value?.uid || campus.owner || ''
-}
-
 const jobs = new Map<string, Promise<any>>()
 onAccountSwitch(() => {
   jobs.clear()
-  renewJob = null
 })
 
 /** 取某模块凭据：缓存有效直接用，否则用 CASTGC 换一次（同一时刻只换一次） */
 export async function ensureTicket<T = any>(id: string, force = false): Promise<T> {
   const p = providers.find((x) => x.id === id)
   if (!p) throw new Error(`模块未就绪：${id}`)
-  if (!force && p.ready()) return p.get() as T
+  if (!currentAccount.value?.uid) throw new IdentityError('未选择账号')
+  if (!force && ownsCampus() && p.ready()) return p.get() as T
   const running = jobs.get(id)
   if (running) return running as Promise<T>
 
   const assertCurrent = accountGuard()
   const job = (async () => {
     let castgc = await ensureCastgc()
-    assertCurrent()
+    const assertOwner = () => {
+      assertCurrent()
+      if (!ownsCampus() || !castgc || campus.castgc !== castgc) throw new IdentityError('校园身份已变化，请重试')
+    }
+    assertOwner()
     try {
       let cred: T
       try {
         cred = await p.exchange(castgc)
-      } catch (e: any) {
+      } catch (e) {
+        assertOwner()
+        if (e instanceof IdentityError || !CASTGC_ERR.test(msgOf(e))) throw e
+        const uid = currentAccount.value!.uid
+        const r = await reloginFor(uid).catch(() => null)
         assertCurrent()
-        if (!CASTGC_ERR.test(msgOf(e))) throw e
-        // 票据被判失效：先静默续一次认证中心会话再试，别让用户手动重登
-        const uid = currentAccount.value?.uid
-        const r = uid ? await reloginFor(uid).catch(() => null) : null
-        assertCurrent()
-        if (!r?.ok) throw e
+        if (!r?.ok || r.uid !== uid) throw e
         castgc = await getCastgc()
-        assertCurrent()
-        if (!castgc) throw e
+        assertOwner()
         cred = await p.exchange(castgc)
       }
-      assertCurrent()
+      assertOwner()
       p.commit(cred, castgc)
       return cred
     } catch (e) {
-      assertCurrent()
-      p.reportError(msgOf(e), castgc)
+      assertOwner()
+      if (e instanceof IdentityError) {
+        clearCampus()
+        saveCampus({ jwError: e.message })
+      } else {
+        p.reportError(msgOf(e), castgc)
+      }
       throw e
     }
   })()
@@ -176,7 +159,7 @@ export async function withTicket<T = any, R = any>(
   } catch (e: any) {
     assertCurrent()
     const m = msgOf(e)
-    if (!NATIVE || /仅 App 内可用/.test(m)) throw e
+    if (e instanceof IdentityError || !NATIVE || /仅 App 内可用/.test(m)) throw e
     // 连不上（网络/代理证书）不是票据问题：原样抛出，别续登也别说会话失效
     if (/^连不上/.test(m)) throw e
     // 只有会话/票据类错误才值得换票重试：网络错误、解析错误、无权限、业务失败重放没有意义，
@@ -184,34 +167,8 @@ export async function withTicket<T = any, R = any>(
     const sessionErr = SESSION_ERR.test(m) || CASTGC_ERR.test(m)
     if (opts.sessionOnly && !SESSION_ERR.test(m)) throw e
     if (!sessionErr) throw e
-    if (CASTGC_ERR.test(m)) await renewCastgc()
     return run(true)
   }
-}
-
-/** 同一时刻只续一次，别让并发的几个请求各清各的会话 */
-let renewJob: Promise<void> | null = null
-
-/** 认证中心的票据作废了：清掉它，用本机保存的学号密码静默再登一次认证中心 */
-function renewCastgc(): Promise<void> {
-  if (renewJob) return renewJob
-  const assertCurrent = accountGuard()
-  const job = (async () => {
-    try {
-      await CasLogin.clearSession()
-    } catch {
-      /* 清不掉也照样试，登录窗口里还会再清 */
-    }
-    assertCurrent()
-    saveCampus({ castgc: '' })
-    const r = await reloginFor(undefined, { force: true, interactive: false }).catch(() => null)
-    if (!r?.ok) {
-      throw new Error('统一认证已过期，请在「登录」页用自己的账号重新登录一次（教务和请假都要靠这次登录）')
-    }
-  })()
-  renewJob = job
-  job.finally(() => { if (renewJob === job) renewJob = null }).catch(() => undefined)
-  return job
 }
 
 /* ---------------- 内核对外保留的语义化包装（页面里按业务名调用） ---------------- */
@@ -242,7 +199,7 @@ export interface CampusStatus {
 
 function snapshot(): CampusStatus {
   return {
-    castgc: !!campus.castgc,
+    castgc: ownsCampus() && !!campus.castgc,
     jw: jwReady(),
     leave: leaveReady(),
     jwError: campus.jwError,
@@ -259,9 +216,7 @@ function snapshot(): CampusStatus {
  */
 export async function loginCampus(waitMs = 8000): Promise<CampusStatus> {
   const assertCurrent = accountGuard()
-  const castgc = await getCastgc()
-  assertCurrent()
-  if (castgc) saveCampus({ castgc, owner: owner() })
+  if (!ownsCampus() || !campus.castgc) return snapshot()
 
   const list = [...providers]
   const job = (async () => {
@@ -273,7 +228,8 @@ export async function loginCampus(waitMs = 8000): Promise<CampusStatus> {
       try {
         await ensureTicket(p.id, true)
         ok = true
-      } catch {
+      } catch (e) {
+        if (e instanceof IdentityError) return
         ok = false
       }
       if (i === 0 && !ok) firstFailed = true
@@ -294,19 +250,9 @@ export async function loginCampus(waitMs = 8000): Promise<CampusStatus> {
  * 二课会话自愈成功后，缺票（或认证中心换了新票据）时在后台补上。
  * 静默重登很频繁，票都还在就不重复换。
  */
-onReloginSuccess(() => {
-  if (!NATIVE) return
-  const assertCurrent = accountGuard()
-  void (async () => {
-    try {
-      const live = await readCastgc()
-      assertCurrent()
-      const renewed = !!live && live !== campus.castgc
-      if (providers.some((p) => !p.ready()) || renewed) await loginCampus(0)
-    } catch {
-      /* 后台补票失败不影响二课，用时 with* 还会再试 */
-    }
-  })()
+onReloginSuccess(uid => {
+  if (!NATIVE || !uid || currentAccount.value?.uid !== uid || !ownsCampus()) return
+  if (providers.some(p => !p.ready())) void loginCampus(0).catch(() => undefined)
 })
 
 /** 退出登录：只清这个账号那份 */

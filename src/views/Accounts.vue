@@ -3,10 +3,10 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { goBack } from '@/nav'
 import { accountState, currentAccount, switchAccount, removeAccount } from '@/store/account'
+import { canQuickSwitch } from '@/store/campus'
 import { multiUser } from '@/env'
 import { allFavorites } from '@/store/favorite'
 import { coEnrol } from '@/store/coEnrol'
-import { forgetCredOfUid } from '@/loginCreds'
 import { showConfirm } from '@/core/ui/dialog'
 
 const router = useRouter()
@@ -19,6 +19,10 @@ function choose(id: string) {
   if (isCurrent(id)) return
   // 正式版单账号：不允许切到别的账号
   if (!multiUser()) return
+  if (!canQuickSwitch(id)) {
+    router.push({ path: '/login', query: { expired: '1', selectUid: id } })
+    return
+  }
   switchAccount(id)
   router.replace('/home')
 }
@@ -47,9 +51,7 @@ async function del(id: string, name?: string) {
   const i = coEnrol.skip.indexOf(id)
   if (i >= 0) coEnrol.skip.splice(i, 1)
   removeAccount(id)
-  // 这个人的学工号密码也别留在本机
-  forgetCredOfUid(id)
-  if (!accountState.accounts.length) router.replace('/login')
+  if (!currentAccount.value) router.replace('/login')
 }
 
 function add() {

@@ -17,8 +17,6 @@ export const BROWSER_UA =
 export const CPDAILY_UA =
   'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 cpdaily/9.9.28 wisedu/9.9.28'
 
-const COOKIE_ATTRS = new Set(['expires', 'path', 'domain', 'max-age', 'httponly', 'secure', 'samesite', 'version', 'comment'])
-
 export class CookieJar {
   /** host → { name: value } */
   private hosts = new Map<string, Map<string, string>>()
@@ -50,14 +48,16 @@ export class CookieJar {
     const list = Array.isArray(raw) ? raw : [raw]
     const m = this.bucket(url)
     for (const line of list) {
-      // 只认 name=value 对，Expires 之类属性名直接跳过
-      const re = /([^=;,\s]+)=([^;,\n]*)/g
-      let hit: RegExpExecArray | null
-      while ((hit = re.exec(line))) {
-        const name = hit[1].trim()
-        const value = hit[2].trim()
-        if (!name || COOKIE_ATTRS.has(name.toLowerCase())) continue
-        if (value === '""' || value === 'deleted') m.delete(name)
+      // Android 以逗号拼接多行；Expires 内也有逗号，只有下一个 name= 才是新条目。
+      for (const part of line.split(/,\s*(?=[^=;,\s]+=)|\r?\n/)) {
+        const pair = /^\s*([^=;,\s]+)=([^;]*)/.exec(part)
+        if (!pair) continue
+        const name = pair[1]
+        const value = pair[2].trim()
+        const age = /;\s*max-age=(-?\d+)\s*(?:;|$)/i.exec(part)
+        const expires = /;\s*expires=([^;]+)/i.exec(part)
+        const expired = age ? Number(age[1]) <= 0 : expires && Date.parse(expires[1]) <= Date.now()
+        if (!value || value === '""' || value === 'deleted' || expired) m.delete(name)
         else m.set(name, value)
       }
     }
@@ -101,7 +101,10 @@ export interface ReqOpts {
 function lower(h: Record<string, any>): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(h || {})) {
-    out[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '')
+    const key = k.toLowerCase()
+    const value = Array.isArray(v) ? v.join(', ') : String(v ?? '')
+    // 桥接层可能保留了不同大小写的同名字段，不能用后一条覆盖前一条。
+    out[key] = key === 'set-cookie' && out[key] ? out[key] + ', ' + value : value
   }
   return out
 }

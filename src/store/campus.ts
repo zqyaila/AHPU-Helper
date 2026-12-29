@@ -9,17 +9,15 @@
  * 存 localStorage：都是会话凭据不是密码；清 App 数据即失效。
  */
 import { reactive } from 'vue'
-import { accountState, currentUid, onAccountSwitch } from './account'
-
-const KEY = 'erke.campus.v2'
-/** 请假列表缓存（Leave.vue 读写） */
-export const LEAVE_CACHE_KEY = 'erke.leave.cache.v1'
-/** 退出登录时要一起清掉的本地业务缓存：课表/考试缓存、宿舍定位 */
-const CLEAR_CACHE_KEYS = [LEAVE_CACHE_KEY, 'erke.jw.xjw.v1', 'erke.dorm.v1']
+import { accountState, currentAccount, currentUid, onAccountSwitch } from './account'
+import { bucket, persistCampus as persist, verifiedRecord, CAMPUS_CACHE_KEYS } from './campusRecords'
+export { LEAVE_CACHE_KEY } from './campusRecords'
 
 export interface CampusCred {
   /** 这份凭据属于哪个二课账号 */
   owner: string
+  ownerXh: string
+  jwXh: string
   castgc: string
   /** 旧教务（app-ws）token/secret，仅历史数据保留 */
   jwToken: string
@@ -44,6 +42,8 @@ export interface CampusCred {
 
 const EMPTY: CampusCred = {
   owner: '',
+  ownerXh: '',
+  jwXh: '',
   castgc: '',
   jwToken: '',
   jwSecret: '',
@@ -66,34 +66,21 @@ const LEAVE_TTL = 3 * 24 * 3600_000 - 3600_000
 /** 教务 token 实测 12 小时以上仍可用，按 12 小时算保守值 */
 const JW_TTL = 12 * 3600_000
 
-type Bucket = Record<string, CampusCred>
-
-function readAll(): Bucket {
-  try {
-    const raw = localStorage.getItem(KEY)
-    if (!raw) return {}
-    const o = JSON.parse(raw)
-    return o && typeof o === 'object' ? o : {}
-  } catch {
-    return {}
-  }
-}
-
-function persist() {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(bucket))
-  } catch {
-    /* 存不下不影响本次会话 */
-  }
-}
-
-const bucket: Bucket = readAll()
-
 export const campus = reactive<CampusCred>({ ...EMPTY })
+
+/** 只有曾在修复版核实过二课身份的账号才可本地快切。旧记录必须先由本人确认。 */
+export function canQuickSwitch(uid: string): boolean {
+  return verifiedRecord(accountState.accounts.find(a => a.uid === uid))
+}
 
 /** 把某人的凭据搬进响应式对象 */
 function hydrate(uid: string) {
-  Object.assign(campus, uid && bucket[uid] ? { ...EMPTY, ...bucket[uid] } : { ...EMPTY })
+  Object.assign(campus, EMPTY, canQuickSwitch(uid) ? bucket[uid] : {})
+}
+
+export function ownsCampus(): boolean {
+  return !!campus.ownerXh && !!currentUid.value && campus.owner === currentUid.value &&
+    campus.ownerXh === currentAccount.value?.xh?.trim()
 }
 
 /** 首次载入：用当前账号那份 */
@@ -107,7 +94,9 @@ export function saveCampus(patch: Partial<CampusCred>) {
   if (patch.leaveCookie) {
     if (!('leaveAt' in patch)) patch = { ...patch, leaveAt: Date.now() }
   }
-  if (uid !== currentUid.value) return
+  if (!uid || uid !== currentUid.value) return
+  if (patch.ownerXh && patch.ownerXh !== currentAccount.value?.xh?.trim()) return
+  if (patch.ownerXh && patch.ownerXh !== campus.ownerXh) Object.assign(campus, EMPTY)
   Object.assign(campus, patch, { owner: uid, updatedAt: Date.now() })
   if (uid) bucket[uid] = { ...campus, owner: uid }
   persist()
@@ -127,7 +116,7 @@ export function clearAllCampus() {
   Object.assign(campus, EMPTY)
   persist()
   try {
-    for (const k of CLEAR_CACHE_KEYS) localStorage.removeItem(k)
+    for (const k of CAMPUS_CACHE_KEYS) localStorage.removeItem(k)
   } catch {
     /* 忽略 */
   }
@@ -152,12 +141,13 @@ onAccountSwitch((uid, prev, rebound) => {
 
 /** 教务凭据（xjwxt 会话 Cookie）是否还在有效期 */
 export function jwReady(): boolean {
-  return !!campus.xjwSess && (!campus.jwAt || Date.now() - campus.jwAt < JW_TTL)
+  return ownsCampus() && campus.jwXh === campus.ownerXh && !!campus.xjwSess &&
+    campus.jwAt > 0 && Date.now() - campus.jwAt < JW_TTL
 }
 
 /** 请假凭据是否还在有效期 */
 export function leaveReady(): boolean {
-  return !!campus.leaveCookie && (!campus.leaveAt || Date.now() - campus.leaveAt < LEAVE_TTL)
+  return ownsCampus() && !!campus.leaveCookie && (!campus.leaveAt || Date.now() - campus.leaveAt < LEAVE_TTL)
 }
 
 /** 设备标识：请假详情/提交都要带，同一设备保持一致即可 */

@@ -163,7 +163,7 @@ onMounted(async () => {
   <div class="app-root">
     <router-view v-slot="{ Component }">
       <transition :name="navTransition">
-        <component :is="Component" :key="route.path" />
+        <component :is="Component" :key="route.path === '/login' ? route.path : [route.path, currentAccount?.uid].join(':')" />
       </transition>
     </router-view>
     <TabBar v-if="route.meta.tab" :active="String(route.meta.tab)" />

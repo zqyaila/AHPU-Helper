@@ -19,6 +19,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ObsUploadPlugin.class);
         registerPlugin(GeoFixPlugin.class);
         super.onCreate(savedInstanceState);
+        // CapacitorCookies 在 super.onCreate 内安装默认处理器，必须在它之后设置策略。
+        JwCookiePolicy.install();
     }
 
     @Override
