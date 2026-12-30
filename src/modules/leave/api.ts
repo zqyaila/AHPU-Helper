@@ -9,6 +9,8 @@
  */
 import { CookieJar, request, CPDAILY_UA } from '@/api/campus/http'
 import { campus, saveCampus } from '@/store/campus'
+import { accountGuard } from '@/store/account'
+import type { ApplyLocation } from './geo'
 
 const BASE = 'https://ahpu.campusphere.net'
 const APP = BASE + '/wec-counselor-leave-apps'
@@ -121,6 +123,11 @@ export async function leaveCallRaw(cred: LeaveCred, path: string, body: any = {}
     method: 'POST',
     headers: headers(cred),
     body: JSON.stringify(body ?? {})
+  }).catch((error) => {
+    if (/CertPathValidatorException|Trust anchor for certification path not found/i.test(String(error?.message || error))) {
+      throw new Error(`请假 ${path}：证书链不受信任，请检查代理证书或关闭代理后重试`)
+    }
+    throw error
   })
   absorbCookie(cred, res)
   if (res.status === 401 || res.status === 403) throw new Error('请假会话已失效，请重新登录')
@@ -128,15 +135,20 @@ export async function leaveCallRaw(cred: LeaveCred, path: string, body: any = {}
   try {
     o = JSON.parse(res.data)
   } catch {
-    throw new Error(`请假接口返回异常（HTTP ${res.status}）`)
+    throw new Error(`请假 ${path} 返回异常（HTTP ${res.status}）`)
   }
   if (o?.datas && o.datas['WEC-HASLOGIN'] === false) throw new Error('请假会话已失效，请重新登录')
   return { code: String(o?.code ?? ''), message: String(o?.message || ''), datas: o?.datas ?? null }
 }
 
+// 只补接口和业务码，不打印请求体、凭据、附件链接或定位数据。
+function businessMessage(path: string, r: { code: string; message: string }) {
+  return `${r.message || '请假请求失败'}（${path}，业务码 ${r.code || '缺失'}）`
+}
+
 export async function leaveCall<T = any>(cred: LeaveCred, path: string, body: any = {}): Promise<T> {
   const r = await leaveCallRaw(cred, path, body)
-  if (r.code !== '0') throw new Error(r.message || `请假接口返回 ${r.code}`)
+  if (r.code !== '0') throw new Error(businessMessage(path, r))
   return r.datas as T
 }
 
@@ -225,7 +237,7 @@ export async function applyCondition(cred: LeaveCred, type = 1): Promise<ApplyCo
     return {
       allow: true,
       known: false,
-      error: r.message || `checkApplyCondition 返回 ${r.code}`,
+      error: businessMessage('/checkApplyCondition', r),
       limitDays: 0,
       reason: '',
       reasonUrl: '',
@@ -245,6 +257,10 @@ export async function applyCondition(cred: LeaveCred, type = 1): Promise<ApplyCo
     disclaimers: String(d?.disclaimers || ''),
     raw: d
   }
+}
+
+export function needsApplyLocation(condition: ApplyCondition): boolean {
+  return flag(condition.raw?.uploadlocation ?? condition.raw?.uploadLocation) === true
 }
 
 export interface LeaveType {
@@ -273,7 +289,7 @@ export async function typeCfg(cred: LeaveCred, code: number) {
   return {
     /** 必须离校（1 时提交要带 outStatus=true + 目的地） */
     mustOut: Number(d?.mustOut) || 0,
-    /** 事由字数上限，0 表示不限 */
+    /** 事由最少字数，不是输入框 maxlength；成功申请的事由可以超过该值 */
     reasonLimit: Number(d?.reasonWordLimit) || 0,
     /** 附件数量上限 */
     attachLimit: Number(d?.attachmentNumberLimit) || 0,
@@ -525,19 +541,31 @@ export async function detailLeave(cred: LeaveCred, id: string, device: string): 
   }
 }
 
-/** 审批人预览：返回的 approveFlow / approvers 就是提交时原样回传的那两份 */
-export async function approveFlow(cred: LeaveCred, leaveType: number, startTime: string, endTime: string, leaveId = '') {
-  const d = await leaveCall<any>(cred, '/stu/obtainApproveFlow', { leaveType, startTime, endTime, leaveId })
-  const approvers = (d?.approvers || []).map((a: any) => ({
-    userWid: String(a.userWid || ''),
-    userId: String(a.userId || ''),
-    userName: String(a.userName || '')
-  }))
-  if (!approvers.length) throw new Error('没有取到审批人，检查时间段或类型')
+/** 仅查询新申请的审批流。已有假单的 leaveId 不能用本地随机编号替代。 */
+export async function approveFlow(cred: LeaveCred, leaveType: number, startTime: string, endTime: string) {
+  const assertCurrent = accountGuard()
+  const path = '/stu/obtainApproveFlow'
+  const query = { leaveType, startTime, endTime }
+  let result = await leaveCallRaw(cred, path, { ...query, leaveId: '' })
+  // 只对只读审批查询的通用系统错误兼容一次省略字段。明确拒绝、网络错误和 /apply 都不重放。
+  if (result.code === '2210990000' && /^系统错误[！!。]?$/.test(result.message.trim())) {
+    assertCurrent()
+    result = await leaveCallRaw(cred, path, query)
+  }
+  assertCurrent()
+  if (result.code !== '0') throw new Error(businessMessage(path, result))
+  const d = result.datas
+  const approvers = Array.isArray(d?.approvers) ? d.approvers : []
+  const first = approvers[0]
+  if (!first?.userWid) throw new Error('没有取到审批人，检查时间段或类型')
   return {
     approveFlow: d?.approveFlow || [],
     approvers,
-    first: approvers[0]
+    first: {
+      userWid: String(first.userWid),
+      userId: String(first.userId ?? ''),
+      userName: String(first.userName ?? '')
+    }
   }
 }
 
@@ -546,10 +574,11 @@ export async function checkOnceLeave(cred: LeaveCred) {
   // 抓包里这个请求体就是 {}：服务端按"当前账号状态"判断
   const r = await leaveCallRaw(cred, '/stu/checkOnceLeave', {})
   if (r.code === '0') return { ok: true, msg: '' }
-  return { ok: false, code: r.code, msg: r.message || `当前不能提交请假（${r.code}）` }
+  return { ok: false, code: r.code, msg: businessMessage('/stu/checkOnceLeave', r) }
 }
 
 export interface ApplyInput {
+  leaveId: string
   leaveType: number
   leaveName: string
   mustOut: number
@@ -557,26 +586,22 @@ export interface ApplyInput {
   endTime: string
   reason: string
   outStatus: boolean
-  destination: string
   address: string
   deviceId: string
-  urgencyMobile?: string
+  urgencyMobile: string
+  location: ApplyLocation | null
   attaches?: { url: string; type: number }[]
 }
 
-/**
- * 提交请假（按抓包里的 v2 体）。
- *
- * 与文档里那份 v1 的差别：多了 type/leaveName/mustOut/isOtherReason，
- * 并且要把 obtainApproveFlow 返回的 approveFlow 与 approvers **原样**带回来，
- * 少一个服务端就判参数不对。leaveId 由客户端生成，后续撤销用的就是它。
- */
+/** 保留 v2 审批流，同时补齐成功样本里单独提交的审批人字段。不切换版本重发。 */
 export async function applyLeave(cred: LeaveCred, p: ApplyInput) {
-  const leaveId = newLeaveId()
-  const flow = await approveFlow(cred, p.leaveType, p.startTime, p.endTime, leaveId)
+  const assertCurrent = accountGuard()
+  const flow = await approveFlow(cred, p.leaveType, p.startTime, p.endTime)
+  assertCurrent()
 
-  // checkOnceLeave 已由发起页在提交前调用一次，这里不再重复请求（重复提交/多次检查）
-  const body = {
+  // 离校表单只有一个省/市/区选择器；切回不离校时不要把隐藏的填写内容发给服务端。
+  const area = p.outStatus ? p.address.trim() : ''
+  return leaveCall<string>(cred, '/apply', {
     type: 1,
     leaveType: p.leaveType,
     leaveName: p.leaveName,
@@ -584,40 +609,33 @@ export async function applyLeave(cred: LeaveCred, p: ApplyInput) {
     startTime: p.startTime,
     endTime: p.endTime,
     outStatus: p.outStatus,
-    urgencyMobile: p.urgencyMobile || '',
+    urgencyMobile: p.outStatus ? p.urgencyMobile.trim() : '',
     leaveReason: p.reason,
     isOtherReason: false,
     applyAttach: p.attaches || [],
     approveFlow: flow.approveFlow,
     approvers: flow.approvers,
     holidayAutoDefineVos: [],
-    leaveId,
+    leaveId: p.leaveId,
     ccInfo: { teachers: [], students: [] },
     disclaimers: null,
-    destination: p.destination || '',
+    destination: area,
     chooseAttendance: 0,
     isAttendance: null,
-    address: p.address || '',
+    address: area,
     detailAddress: '',
     approverWid: flow.first.userWid,
+    approverId: flow.first.userId,
+    approverName: flow.first.userName,
     appVersion: '9.9.28',
     deviceId: p.deviceId,
     cheatType: null,
     source: 1,
-    location: {
-      deviceId: p.deviceId,
-      systemName: 'Android',
-      systemVersion: '',
-      model: '',
-      address: '',
-      latitude: 0,
-      longitude: 0
-    },
+    location: p.location ? { ...p.location, deviceId: p.deviceId } : null,
     locationType: 0,
     uaIsCpadaily: 'true',
     leaveApplyExplain: null
-  }
-  return leaveCall<any>(cred, '/apply', body)
+  })
 }
 
 /**
@@ -663,7 +681,7 @@ export async function withdrawLeave(cred: LeaveCred, id: string, type: number) {
   return leaveCall<any>(cred, '/withdraw', { id, type, operType: 2 })
 }
 
-function newLeaveId(): string {
+export function newLeaveId(): string {
   try {
     return crypto.randomUUID().replace(/-/g, '')
   } catch {

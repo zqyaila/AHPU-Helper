@@ -7,21 +7,31 @@
  *
  * 附件走腾讯 COS 直传（obs.ts），提交时把地址放进 applyAttach。
  */
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { goBack } from '@/nav'
 import { useRouter } from 'vue-router'
-import { leaveTypes, typeCfg, approveFlow, applyLeave, checkOnceLeave } from './api'
+import {
+  leaveTypes, typeCfg, approveFlow, applyLeave, checkOnceLeave, applyCondition,
+  needsApplyLocation, newLeaveId, type LeaveType
+} from './api'
 import { withLeave } from '@/core/auth/tickets'
+import { accountGuard } from '@/store/account'
 import { deviceId } from '@/store/campus'
 import { compressImage, uploadLeaveImage } from './obs'
+import { normalizePhone, reasonLength, textEvents } from './form'
+import { currentApplyLocation } from './geo'
 import AreaPicker from './AreaPicker.vue'
 
 const router = useRouter()
+const assertCurrent = accountGuard()
 
 const loading = ref(true)
 const err = ref('')
+const submitError = ref('')
 const submitting = ref(false)
-const types = ref<any[]>([])
+const locating = ref(false)
+const needLocation = ref(false)
+const types = ref<LeaveType[]>([])
 const typeCode = ref<number>(1)
 const cfg = ref<{ mustOut: number; reasonLimit: number; attachLimit: number } | null>(null)
 
@@ -29,10 +39,13 @@ const start = ref('')
 const end = ref('')
 const reason = ref('')
 const outStatus = ref(false)
-const destination = ref('')
 const address = ref('')
 const areaOpen = ref(false)
 const phone = ref('')
+const reasonEvents = textEvents(reason)
+const phoneEvents = textEvents(phone)
+const reasonCount = computed(() => reasonLength(reason.value))
+const mobile = computed(() => normalizePhone(phone.value))
 
 const images = ref<{ preview: string; base64: string }[]>([])
 const uploading = ref(false)
@@ -40,15 +53,13 @@ const fileInput = ref<HTMLInputElement | null>(null)
 /** 附件上限：类型配置里给，没给就按 3 张 */
 const imageLimit = computed(() => cfg.value?.attachLimit || 3)
 
-const approver = ref<{ name: string; wid: string } | null>(null)
-/** 当前类型服务端是否允许请假（allowLeave 是按类型算的） */
-const typeBlocked = ref('')
+const approver = ref<{ name: string } | null>(null)
 const approverErr = ref('')
 const checking = ref(false)
 
-const typeName = computed(() => types.value.find((t) => t.code === typeCode.value)?.name || '')
+const selectedType = computed(() => types.value.find((t) => t.code === typeCode.value))
 const needOut = computed(() => (cfg.value?.mustOut || 0) === 1)
-const reasonMax = computed(() => cfg.value?.reasonLimit || 0)
+const reasonMin = computed(() => cfg.value?.reasonLimit || selectedType.value?.reasonLimit || 10)
 
 /** datetime-local 的值是 2026-12-13T19:00，提交要 2026-12-13 19:00:00 */
 function toApi(v: string): string {
@@ -69,41 +80,54 @@ const spanDays = computed(() => {
   return (new Date(end.value).getTime() - new Date(start.value).getTime()) / 86400000
 })
 
-/** 和前端一致的硬校验：事由 ≥10 字、跨度 ≤30 天、离校时地址与联系电话必填 */
+/** 计数、校验和提交使用相同的去首尾空白规则。 */
 const checkMsg = computed(() => {
   if (!start.value || !end.value) return '先选好起止时间'
   if (start.value >= end.value) return '结束时间要晚于开始时间'
   if (spanDays.value > 30) return '单次请假不能超过 30 天'
-  if (reason.value.trim().length < 10) return `事由至少 10 个字（现在 ${reason.value.trim().length}）`
+  if (reasonCount.value < reasonMin.value) return `事由至少 ${reasonMin.value} 个字（现在 ${reasonCount.value}）`
   if (outStatus.value) {
     if (!address.value.trim()) return '离校需要填目的地（省/市/区）'
-    if (!/^\d{11}$/.test(phone.value.trim())) return '紧急联系电话要填 11 位手机号'
+    if (!/^\d{11}$/.test(mobile.value)) return '紧急联系电话要填 11 位手机号'
   }
   return ''
 })
 
+// 预览、提交前复查和最终申请使用同一组本地时间，不做 UTC 换算。
+const approvalParams = computed(() => {
+  const leaveType = typeCode.value
+  const startTime = toApi(start.value)
+  const endTime = toApi(end.value)
+  if (loading.value || !Number.isFinite(leaveType) || !types.value.some(t => t.code === leaveType)) return null
+  if (!startTime || !endTime || startTime >= endTime || spanDays.value > 30) return null
+  return { leaveType, startTime, endTime }
+})
+
 const canSubmit = computed(
-  () => !submitting.value && !!typeCode.value.toString() && !!approver.value && !typeBlocked.value && !checkMsg.value
+  () => !loading.value && !checking.value && !submitting.value && !!approvalParams.value && !!approver.value && !checkMsg.value
 )
 
 /** 改类型/时间就重新问一次审批人，顺带把该类型的限制拉回来 */
-let timer: any = null
+let timer: ReturnType<typeof setTimeout> | undefined
 let refreshSeq = 0
 async function refresh() {
+  const seq = ++refreshSeq
   approverErr.value = ''
   approver.value = null
   if (!start.value || !end.value || start.value >= end.value) return
   checking.value = true
-  // 序号：慢的那次晚回来时不能覆盖用户已经改过的新选择
-  const seq = ++refreshSeq
+  const code = typeCode.value
+  const from = toApi(start.value)
+  const to = toApi(end.value)
   try {
-    const c = await withLeave((cred) => typeCfg(cred, typeCode.value))
+    assertCurrent()
+    const c = await withLeave((cred) => typeCfg(cred, code))
     if (seq !== refreshSeq) return
     if (c) cfg.value = { mustOut: c.mustOut, reasonLimit: c.reasonLimit, attachLimit: c.attachLimit }
     if (needOut.value) outStatus.value = true
-    const f = await withLeave((cred) => approveFlow(cred, typeCode.value, toApi(start.value), toApi(end.value)))
+    const f = await withLeave((cred) => approveFlow(cred, code, from, to))
     if (seq !== refreshSeq) return
-    approver.value = { name: f.first.userName, wid: f.first.userWid }
+    approver.value = { name: f.first.userName || f.first.userId || '已匹配审批人' }
   } catch (e: any) {
     if (seq !== refreshSeq) return
     approverErr.value = String(e?.message || e)
@@ -112,11 +136,22 @@ async function refresh() {
 }
 
 function scheduleRefresh() {
-  if (timer) clearTimeout(timer)
+  if (loading.value) return
+  // 选择变化时立即使旧审批人失效，不能在防抖窗口内按旧配置提交。
+  ++refreshSeq
+  clearTimeout(timer)
+  approver.value = null
+  approverErr.value = ''
+  checking.value = false
+  submitError.value = ''
   timer = setTimeout(refresh, 350)
 }
 
-watch([typeCode, start, end], scheduleRefresh)
+watch([typeCode, start, end], scheduleRefresh, { flush: 'sync' })
+onBeforeUnmount(() => {
+  ++refreshSeq
+  clearTimeout(timer)
+})
 
 async function pickImages(e: Event) {
   const el = e.target as HTMLInputElement
@@ -144,32 +179,60 @@ function removeImage(i: number) {
 }
 
 async function loadTypes() {
+  const condition = await withLeave((cred) => applyCondition(cred, 1))
+  assertCurrent()
+  if (condition.error) throw new Error(condition.error)
+  needLocation.value = needsApplyLocation(condition)
   const list = await withLeave((cred) => leaveTypes(cred))
+  assertCurrent()
+  if (!list.length) throw new Error('没有可用的请假类型')
   types.value = list
   const first = types.value.find((t) => t.code === 1) || types.value[0]
   if (first) typeCode.value = first.code
   start.value = nowLocal(1)
   end.value = nowLocal(2)
+  loading.value = false
   await refresh()
 }
 
 async function submit() {
-  if (!canSubmit.value) return
+  const params = approvalParams.value
+  if (!params || !canSubmit.value) return
   submitting.value = true
-  err.value = ''
+  submitError.value = ''
   try {
+    assertCurrent()
+    // 本地编号只用于 /apply，认证续期也复用同一申请编号，不能拿它查询已有假单。
+    const fields = {
+      leaveId: newLeaveId(),
+      ...params,
+      leaveName: selectedType.value!.name,
+      mustOut: cfg.value?.mustOut || 0,
+      reason: reason.value.trim(),
+      outStatus: outStatus.value,
+      address: address.value,
+      urgencyMobile: mobile.value,
+      deviceId: deviceId()
+    }
+    const photos = images.value.map(img => img.base64)
     // 整次提交用同一份凭据；只在会话失效时重换票重来，
     // 其它失败（比如网络超时）不自动重发，免得同一条请假提交两次
     await withLeave(async (cred) => {
       const guard = await checkOnceLeave(cred)
+      assertCurrent()
       if (!guard.ok) throw new Error(guard.msg || '当前不能提交请假')
 
-      let attaches: { url: string; type: number }[] = []
-      if (images.value.length) {
+      locating.value = needLocation.value
+      const location = needLocation.value ? await currentApplyLocation() : null
+      locating.value = false
+      assertCurrent()
+      const attaches: { url: string; type: number }[] = []
+      if (photos.length) {
         uploading.value = true
         try {
-          for (const img of images.value) {
-            const url = await uploadLeaveImage(cred, img.base64)
+          for (const photo of photos) {
+            const url = await uploadLeaveImage(cred, photo)
+            assertCurrent()
             attaches.push({ url, type: 1 })
           }
         } finally {
@@ -177,25 +240,16 @@ async function submit() {
         }
       }
 
-      await applyLeave(cred, {
-        leaveType: typeCode.value,
-        leaveName: typeName.value,
-        mustOut: cfg.value?.mustOut || 0,
-        startTime: toApi(start.value),
-        endTime: toApi(end.value),
-        reason: reason.value.trim(),
-        outStatus: outStatus.value,
-        destination: destination.value.trim(),
-        address: '',
-        deviceId: deviceId(),
-        attaches
-      })
+      if (params !== approvalParams.value) throw new Error('请假类型或时间已变更，请确认审批人后重新提交')
+      await applyLeave(cred, { ...fields, location, attaches })
     }, { sessionOnly: true })
     router.replace('/leave')
   } catch (e: any) {
-    err.value = String(e?.message || e)
+    submitError.value = String(e?.message || e)
+  } finally {
+    locating.value = false
+    submitting.value = false
   }
-  submitting.value = false
 }
 
 onMounted(async () => {
@@ -217,7 +271,7 @@ onMounted(async () => {
       <h1>发起请假</h1>
     </header>
 
-    <div class="wrap">
+    <fieldset class="wrap" :disabled="submitting">
       <p v-if="err" class="warn">{{ err }}</p>
 
       <section class="card-sec">
@@ -233,7 +287,6 @@ onMounted(async () => {
             {{ t.name }}
           </button>
         </div>
-        <p v-if="typeBlocked" class="warn">{{ typeBlocked }}（换其它类型试试）</p>
       </section>
 
       <section class="card-sec">
@@ -254,14 +307,14 @@ onMounted(async () => {
       <section class="card-sec">
         <div class="sec-t">事由</div>
         <textarea
-          v-model="reason"
+          :value="reason"
+          v-on="reasonEvents"
           class="ta"
-          :maxlength="reasonMax || undefined"
           rows="4"
           placeholder="写清楚请假原因，审批人会看到"
         />
         <div class="cnt">
-          {{ reason.length }}<template v-if="reasonMax"> / {{ reasonMax }}</template> 字
+          已填 {{ reasonCount }} 字 · 至少 {{ reasonMin }} 字
         </div>
       </section>
 
@@ -269,7 +322,10 @@ onMounted(async () => {
         <div class="sec-t">审批人</div>
         <div class="ap-row">
           <span v-if="checking" class="muted">正在查审批人…</span>
-          <span v-else-if="approverErr" class="warn">{{ approverErr }}</span>
+          <template v-else-if="approverErr">
+            <span class="warn" role="alert">{{ approverErr }}</span>
+            <button type="button" class="retry-flow" @click="refresh">重新查询审批人</button>
+          </template>
           <span v-else-if="approver" class="ap-name">{{ approver.name }}</span>
           <span v-else class="muted">先选好类型和时间</span>
         </div>
@@ -291,8 +347,8 @@ onMounted(async () => {
             <b>{{ address || '点击选择' }}</b>
           </button>
           <label class="field">
-            <span>紧急联系电话</span>
-            <input v-model="phone" type="tel" inputmode="numeric" maxlength="11" placeholder="11 位手机号，不能填自己" />
+            <span>紧急联系电话（{{ mobile.length }}/11 位）</span>
+            <input :value="phone" v-on="phoneEvents" type="tel" inputmode="numeric" placeholder="11 位手机号，不能填自己" />
           </label>
         </template>
       </section>
@@ -317,11 +373,13 @@ onMounted(async () => {
 
       <AreaPicker v-if="areaOpen" v-model="address" @close="areaOpen = false" />
 
+      <p v-if="needLocation" class="hint">学校要求随申请提交当前位置和设备信息。仅在点击提交时定位。</p>
+      <p v-if="submitError" class="warn" role="alert">{{ submitError }}</p>
       <button class="cta" :disabled="!canSubmit || uploading" @click="submit">
-        {{ uploading ? '正在传图片…' : submitting ? '提交中…' : '提交请假' }}
+        {{ locating ? '正在定位…' : uploading ? '正在传图片…' : submitting ? '提交中…' : needLocation ? '定位并提交请假' : '提交请假' }}
       </button>
       <p class="tip">图片会直传到学校附件服务，提交时一并带上。</p>
-    </div>
+    </fieldset>
   </div>
 </template>
 
@@ -337,6 +395,9 @@ onMounted(async () => {
   font-weight: 700;
 }
 .wrap {
+  margin: 0;
+  min-width: 0;
+  border: 0;
   padding: 4px 14px calc(24px + var(--safe-bottom));
   display: flex;
   flex-direction: column;
@@ -447,6 +508,16 @@ onMounted(async () => {
 }
 .ap-name {
   font-weight: 600;
+}
+.retry-flow {
+  display: block;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--md-outline);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--md-primary);
+  font-size: 13px;
 }
 .muted {
   color: var(--md-on-surface-3);

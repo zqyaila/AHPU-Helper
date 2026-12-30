@@ -23,15 +23,41 @@ export interface Fix {
   at: number
 }
 
-/** 取一次当前位置；拿不到会抛错，调用方负责提示 */
-export async function currentFix(): Promise<Fix> {
-  const r = await GeoFix.get()
+function parseFix(r: any): Fix {
   const lat = Number(r?.lat)
   const lng = Number(r?.lng)
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+  if (r?.lat == null || r?.lng == null || !Number.isFinite(lat) || !Number.isFinite(lng) ||
+      Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) {
     throw new Error('没有取到有效坐标')
   }
   return { lat, lng, accuracy: Number(r?.accuracy) || -1, at: Number(r?.at) || Date.now() }
+}
+
+/** 取一次当前位置；拿不到会抛错，调用方负责提示 */
+export async function currentFix(): Promise<Fix> {
+  return parseFix(await GeoFix.get())
+}
+
+function coordinateText(fix: Fix) {
+  return `当前位置（${fix.lat.toFixed(5)}, ${fix.lng.toFixed(5)}）`
+}
+
+export type ApplyLocation = Awaited<ReturnType<typeof currentApplyLocation>>
+
+/** 仅在学校开启 uploadlocation 且用户点提交后调用。不使用宿舍缓存，也不额外向地图服务发送坐标。 */
+export async function currentApplyLocation() {
+  const raw = await GeoFix.get({ forApply: true })
+  const fix = parseFix(raw)
+  // 原生插件定位超时时可能回退到很久以前的最后一次位置。
+  if (!Number(raw.at) || Date.now() - fix.at > 120_000) throw new Error('定位已过时，请检查定位服务后重试')
+  return {
+    latitude: fix.lat,
+    longitude: fix.lng,
+    address: coordinateText(fix),
+    systemName: 'Android',
+    systemVersion: String(raw.systemVersion || ''),
+    model: String(raw.model || '')
+  }
 }
 
 /**
@@ -55,5 +81,5 @@ export async function reverseAddress(fix: Fix): Promise<string> {
   } catch {
     /* 逆地理失败就退回坐标描述，至少不是空 */
   }
-  return `当前位置（${fix.lat.toFixed(5)}, ${fix.lng.toFixed(5)}）`
+  return coordinateText(fix)
 }

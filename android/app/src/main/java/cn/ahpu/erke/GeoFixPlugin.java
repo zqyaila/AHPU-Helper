@@ -148,6 +148,10 @@ public class GeoFixPlugin extends Plugin {
         o.put("lng", l.getLongitude());
         o.put("accuracy", l.hasAccuracy() ? l.getAccuracy() : -1);
         o.put("at", l.getTime());
+        if (Boolean.TRUE.equals(call.getBoolean("forApply"))) {
+            o.put("systemVersion", Build.VERSION.RELEASE);
+            o.put("model", Build.MODEL);
+        }
         call.resolve(o);
     }
 }

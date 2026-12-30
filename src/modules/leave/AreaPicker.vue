@@ -7,7 +7,7 @@
  *
  * 交互：滚动吸附到中间那格即为选中；点某格也直接选。确认后回传 "省/市/区"。
  */
-import { ref, computed, watch, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import area from '@/data/area.json'
 
 const props = defineProps<{ modelValue?: string }>()
@@ -51,10 +51,10 @@ function applyInitial() {
   di.value = d < 0 ? 0 : d
 }
 
-/** 滚动到底 = 选中第几项 */
-function onScroll(kind: 'p' | 'c' | 'd', e: Event) {
-  const el = e.target as HTMLElement
-  const idx = Math.round(el.scrollTop / ITEM_H)
+type Column = 'p' | 'c' | 'd'
+
+/** 点击和滚动共用联动规则。子列用父级 key 换新，旧列的惯性不会传给新列表。 */
+function select(kind: Column, idx: number) {
   if (kind === 'p') {
     if (idx !== pi.value && idx >= 0 && idx < provinces.length) {
       pi.value = idx
@@ -71,24 +71,23 @@ function onScroll(kind: 'p' | 'c' | 'd', e: Event) {
   }
 }
 
-function scrollTo(el: HTMLElement | null, idx: number) {
-  if (!el) return
-  el.scrollTo({ top: idx * ITEM_H, behavior: 'smooth' })
+function onScroll(kind: Column, e: Event) {
+  const el = e.currentTarget as HTMLElement
+  // 只读当前列，吸附交给原生 scroll-snap，不让 JS 动画打断手指或惯性。
+  select(kind, Math.round(el.scrollTop / ITEM_H))
 }
 
-// 列内容变化后，把对应列滚到选中项（首屏也要对齐）
-watch([pi, ci, di], async () => {
-  await nextTick()
-  scrollTo(refC.value, ci.value)
-  scrollTo(refD.value, di.value)
-})
+function pick(kind: Column, idx: number, el: HTMLElement | null) {
+  select(kind, idx)
+  if (el) el.scrollTop = idx * ITEM_H
+}
 
-onMounted(async () => {
-  applyInitial()
-  await nextTick()
-  scrollTo(refP.value, pi.value)
-  scrollTo(refC.value, ci.value)
-  scrollTo(refD.value, di.value)
+// 首次渲染前恢复三级下标，避免省份从 0 滚过中间项时清空回显。
+applyInitial()
+onMounted(() => {
+  if (refP.value) refP.value.scrollTop = pi.value * ITEM_H
+  if (refC.value) refC.value.scrollTop = ci.value * ITEM_H
+  if (refD.value) refD.value.scrollTop = di.value * ITEM_H
 })
 
 function confirm() {
@@ -110,23 +109,23 @@ function confirm() {
         <div class="band" />
         <div ref="refP" class="col" @scroll.passive="onScroll('p', $event)">
           <div class="pad" />
-          <div v-for="(p, i) in provinces" :key="p" class="opt" :class="{ on: i === pi }" @click="pi = i; scrollTo(refP, i)">
+          <div v-for="(p, i) in provinces" :key="p" class="opt" :class="{ on: i === pi }" @click="pick('p', i, refP)">
             {{ p }}
           </div>
           <div class="pad" />
         </div>
 
-        <div ref="refC" class="col" @scroll.passive="onScroll('c', $event)">
+        <div :key="`city-${pi}`" ref="refC" class="col" @scroll.passive="onScroll('c', $event)">
           <div class="pad" />
-          <div v-for="(c, i) in cities" :key="c" class="opt" :class="{ on: i === ci }" @click="ci = i; scrollTo(refC, i)">
+          <div v-for="(c, i) in cities" :key="c" class="opt" :class="{ on: i === ci }" @click="pick('c', i, refC)">
             {{ c }}
           </div>
           <div class="pad" />
         </div>
 
-        <div ref="refD" class="col" @scroll.passive="onScroll('d', $event)">
+        <div :key="`district-${pi}-${ci}`" ref="refD" class="col" @scroll.passive="onScroll('d', $event)">
           <div class="pad" />
-          <div v-for="(d, i) in districts" :key="d" class="opt" :class="{ on: i === di }" @click="di = i; scrollTo(refD, i)">
+          <div v-for="(d, i) in districts" :key="d" class="opt" :class="{ on: i === di }" @click="pick('d', i, refD)">
             {{ d }}
           </div>
           <div class="pad" />
@@ -192,7 +191,11 @@ function confirm() {
 }
 .col {
   height: 180px;
+  min-width: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  overflow-anchor: none;
   scroll-snap-type: y mandatory;
   scrollbar-width: none;
   text-align: center;

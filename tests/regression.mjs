@@ -4,6 +4,8 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { createServer } from 'vite'
 import { effectScope } from 'vue'
 import './jw-login.mjs'
+// 两个模拟原生桥使用不同的 Vite 实例，不能并行初始化同路径的账号模块。
+await import('./leave.mjs')
 
 // 沿用构建用的 TS 转换及路径映射。只导入纯逻辑和状态，不启动应用或学校接口。
 const server = await createServer({
