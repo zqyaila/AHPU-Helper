@@ -38,6 +38,7 @@ const { default: Form } = await server.ssrLoadModule('/src/modules/leave/LeaveAp
 const { upsertAccount } = await server.ssrLoadModule('/src/store/account.ts')
 const { saveCampus } = await server.ssrLoadModule('/src/store/campus.ts')
 const { registerTicketProvider } = await server.ssrLoadModule('/src/core/auth/tickets.ts')
+const { normalizePhone, textEvents } = await server.ssrLoadModule('/src/modules/leave/form.ts')
 await server.close()
 
 // 内存渲染器只需保存表单属性与子节点；scrollTop 不自动吸附，便于发现主动抢滚动的代码。
@@ -115,6 +116,18 @@ async function mount(t, { location = 0, failure, onFlow, onCheck, flowReply, exp
   const submit = () => find('cta').props.onClick()
   return { root, find, reason, requests, routes, fixes, submit }
 }
+
+test('请假：手机号清理裸 86 前缀与零宽字符，输入框失焦也同步', () => {
+  assert.equal(normalizePhone('8613800000000'), '13800000000')
+  assert.equal(normalizePhone('＋８６ １３８-0000-0000'), '13800000000')
+  assert.equal(normalizePhone('008613800000000'), '13800000000')
+  assert.equal(normalizePhone('\u200e138 0000\u200f 0000'), '13800000000')
+  // 超过 11 位不能被截成看似有效的号码
+  assert.equal(normalizePhone('86138000000000'), '86138000000000')
+  const model = { value: '' }
+  textEvents(model).blur({ target: { value: ' 失焦同步 ' } })
+  assert.equal(model.value, ' 失焦同步 ')
+})
 
 test('请假：粘贴无 input 回调、输入法继续编辑、离校电话与三级地址实际提交', async t => {
   const { root, find, reason, requests, routes, fixes, submit } = await mount(t, { location:'1' })
