@@ -3,7 +3,7 @@
  * 选课（新教务 xjwxt stdElectCourse）：多轮次点选进入、课程/教学班列表、余量与选课/退选。
  * 抢课为 dev 版专属功能，入口在右上角设置图标，或课程行「抢课」按钮跳到配置页。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { goBack } from '@/nav'
 import { useRouter } from 'vue-router'
 import { showConfirm } from '@/core/ui/dialog'
@@ -34,6 +34,27 @@ const lessons = ref<ElectLesson[]>([])
 const keyword = ref('')
 /** 搜索框不用 v-model：部分 WebView 输入法组合态下 v-model 会漏掉后续输入 */
 const searchEvents = textEvents(keyword)
+const searchEl = ref<HTMLInputElement | null>(null)
+let searchPoll: number | undefined
+/** 聚焦期间定时从控件读值兜底：个别输入法既不派发 input 也漏 compositionend，靠轮询保证输入即过滤 */
+function startSearchPoll() {
+  stopSearchPoll()
+  searchPoll = window.setInterval(() => {
+    const el = searchEl.value
+    if (el && el.value !== keyword.value) keyword.value = el.value
+  }, 120)
+}
+function stopSearchPoll() {
+  if (searchPoll) {
+    clearInterval(searchPoll)
+    searchPoll = undefined
+  }
+}
+function clearSearch() {
+  keyword.value = ''
+  if (searchEl.value) searchEl.value.value = ''
+}
+onBeforeUnmount(stopSearchPoll)
 const busyId = ref(0)
 const msg = ref('')
 const msgOk = ref(true)
@@ -270,8 +291,16 @@ onMounted(() => load())
 
         <!-- 搜索 -->
         <div class="search">
-          <input :value="keyword" v-on="searchEvents" type="search" placeholder="搜索课程名 / 教师 / 课程序号" />
-          <span v-if="keyword" class="clr" @click="keyword = ''">×</span>
+          <input
+            ref="searchEl"
+            :value="keyword"
+            v-on="searchEvents"
+            type="search"
+            placeholder="搜索课程名 / 教师 / 课程序号"
+            @focus="startSearchPoll"
+            @blur="stopSearchPoll"
+          />
+          <span v-if="keyword" class="clr" @click="clearSearch">×</span>
         </div>
 
         <!-- 课程列表 -->

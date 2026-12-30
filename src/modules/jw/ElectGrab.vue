@@ -8,9 +8,10 @@
  *   - 请求间隔 / 满员继续捡漏 / 同课程其他班已选自动停止；
  *   - 服务器校时（读取教务响应 Date）、限流退避、异常回查、日志与进度。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { goBack } from '@/nav'
+import { textEvents } from '@/core/ui/textInput'
 import { withJw, ensureJw } from '@/core/auth/tickets'
 import { currentUid } from '@/store/account'
 import {
@@ -37,6 +38,39 @@ const lessons = ref<Awaited<ReturnType<typeof getElectLessons>>>([])
 const teacherName = ref('')
 const keyword = ref('')
 const manualInput = ref('')
+/** 这些输入框不用 v-model：WebView 输入法组合态下 v-model 会漏事件，且页面定时刷新会把手输内容重置掉 */
+const teacherEvents = textEvents(teacherName)
+const keywordEvents = textEvents(keyword)
+const manualEvents = textEvents(manualInput)
+/** 聚焦时兜底轮询控件值：个别输入法既不派发 input 也漏 compositionend */
+let pollTimer: number | undefined
+let pollEl: HTMLInputElement | null = null
+let pollModel: Ref<string> | null = null
+function startPoll(e: FocusEvent, model: Ref<string>) {
+  stopPoll()
+  pollEl = e.target as HTMLInputElement
+  pollModel = model
+  pollTimer = window.setInterval(() => {
+    if (pollEl && pollModel && pollEl.value !== pollModel.value) pollModel.value = pollEl.value
+  }, 120)
+}
+function startTeacherPoll(e: FocusEvent) {
+  startPoll(e, teacherName)
+}
+function startManualPoll(e: FocusEvent) {
+  startPoll(e, manualInput)
+}
+function startKeywordPoll(e: FocusEvent) {
+  startPoll(e, keyword)
+}
+function stopPoll() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = undefined
+  }
+  pollEl = null
+  pollModel = null
+}
 
 // 抢课参数
 const intervalMs = ref(300)
@@ -56,7 +90,7 @@ const running = ref(false)
 const tick = ref<GrabTick | null>(null)
 const logs = ref<GrabLog[]>([])
 const finishInfo = ref<GrabFinish | null>(null)
-const serverClock = ref('')
+const clockEl = ref<HTMLElement | null>(null)
 let clockTimer: number | undefined
 let wakeLock: any = null
 
@@ -84,8 +118,9 @@ function fmtClock(ms: number): string {
 }
 
 function refreshClock() {
+  // 直接改 DOM 文本，不走响应式：每 250ms 重渲染会把正在输入（输入法组合态）的输入框重置回旧值
   const off = jwServerOffsetMs()
-  serverClock.value = `${fmtClock(jwServerNow())}（校时偏移 ${off >= 0 ? '+' : ''}${Math.round(off)}ms）`
+  if (clockEl.value) clockEl.value.textContent = `${fmtClock(jwServerNow())}（校时偏移 ${off >= 0 ? '+' : ''}${Math.round(off)}ms）`
 }
 
 function arrangeText(l: { arrange: { day: number; start: number; end: number; weeksText: string; room: string }[] }): string {
@@ -409,6 +444,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopPoll()
   if (clockTimer) clearInterval(clockTimer)
   if (runner.running) runner.stop('离开页面')
   releaseWakeLock()
@@ -430,7 +466,7 @@ onBeforeUnmount(() => {
 
       <section class="card-sec">
         <div class="sec-t">服务器时间</div>
-        <p class="mono">{{ serverClock }}</p>
+        <p ref="clockEl" class="mono"></p>
         <p class="hint">定时开抢按服务器校时后的时间计算；等待期间会保持会话存活。</p>
       </section>
 
@@ -459,15 +495,15 @@ onBeforeUnmount(() => {
       <section class="card-sec">
         <div class="sec-t">目标教学班（按优先级，可加备选）</div>
         <div class="row">
-          <input v-model="teacherName" class="ipt" placeholder="教师姓名（筛选同老师教学班）" :disabled="running" />
+          <input :value="teacherName" v-on="teacherEvents" class="ipt" placeholder="教师姓名（筛选同老师教学班）" :disabled="running" @focus="startTeacherPoll" @blur="stopPoll" />
           <button type="button" class="btn2" :disabled="running || !profileId" @click="loadLessons">查找</button>
         </div>
         <div class="row">
-          <input v-model="manualInput" class="ipt" placeholder="手动添加：教学班 id 或课程序号，多个用空格分隔" :disabled="running" />
+          <input :value="manualInput" v-on="manualEvents" class="ipt" placeholder="手动添加：教学班 id 或课程序号，多个用空格分隔" :disabled="running" @focus="startManualPoll" @blur="stopPoll" />
           <button type="button" class="btn2" :disabled="running" @click="addTargetByInput">添加</button>
         </div>
         <div class="row">
-          <input v-model="keyword" class="ipt" placeholder="在候选里再筛选（课程名/序号）" :disabled="running" />
+          <input :value="keyword" v-on="keywordEvents" class="ipt" placeholder="在候选里再筛选（课程名/序号）" :disabled="running" @focus="startKeywordPoll" @blur="stopPoll" />
         </div>
 
         <div v-if="targets.length" class="targets">
