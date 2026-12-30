@@ -381,6 +381,35 @@ function wvUrlOf(u: string): string {
   return x + (x.includes('?') ? '&' : '?') + 'enlink-vpn'
 }
 
+/* ---------------- 服务器校时 ---------------- */
+
+let jwOffsetMs = 0
+let jwBestOffset: { offset: number; rtt: number; at: number } | null = null
+
+/** 用响应头 Date 校准服务器时间（取 RTT 最小的一次，60 秒后允许刷新） */
+function sampleServerTime(dateHeader: string | undefined, t0: number, t1: number) {
+  if (!dateHeader) return
+  const serverMs = Date.parse(dateHeader)
+  if (!Number.isFinite(serverMs)) return
+  const rtt = Math.max(0, t1 - t0)
+  const offset = serverMs - (t0 + t1) / 2
+  const now = Date.now()
+  if (!jwBestOffset || now - jwBestOffset.at > 60000 || rtt <= jwBestOffset.rtt + 15) {
+    jwBestOffset = { offset, rtt, at: now }
+    jwOffsetMs = offset
+  }
+}
+
+/** 当前服务器校准后的时间（毫秒）；没采到 Date 头时等于本机时间 */
+export function jwServerNow(): number {
+  return Date.now() + jwOffsetMs
+}
+
+/** 服务器时间 - 本机时间（毫秒） */
+export function jwServerOffsetMs(): number {
+  return jwOffsetMs
+}
+
 async function xjwFetch(
   cred: JwCred,
   path: string,
@@ -406,6 +435,7 @@ async function xjwFetch(
     headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
     headers.Origin = wv ? WV : ORIGIN
   }
+  const t0 = Date.now()
   const r = await request({
     url,
     method: opts.method || (opts.form ? 'POST' : 'GET'),
@@ -413,6 +443,7 @@ async function xjwFetch(
     body,
     follow: false
   })
+  sampleServerTime(r.headers?.date, t0, Date.now())
   if (r.status >= 500) throw new Error(`教务服务异常 HTTP ${r.status}`)
   // 401 才是会话失效；403 是权限问题，不能当会话失效去换票重试
   if (r.status === 401) throw new Error(SESSION_ERR)

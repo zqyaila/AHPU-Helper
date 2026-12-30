@@ -47,6 +47,10 @@ export default defineModule({
     { path: '/grades', component: () => import('./Grades.vue'), meta: { tab: false } },
     { path: '/plan', component: () => import('./Plan.vue'), meta: { tab: false } },
     { path: '/elect', component: () => import('./Elect.vue'), meta: { tab: false } },
+    // 抢课设置只在 dev 版存在：正式包连路由和页面代码都不打包（构建期常量，便于剔除）
+    ...(import.meta.env.VITE_EDITION === 'dev'
+      ? [{ path: '/elect/grab', component: () => import('./ElectGrab.vue'), meta: { tab: false, devOnly: true } }]
+      : []),
     { path: '/eval', component: () => import('./Evaluate.vue'), meta: { tab: false } },
     { path: '/eval/answer', component: () => import('./EvaluateAnswer.vue'), meta: { tab: false } }
   ],
