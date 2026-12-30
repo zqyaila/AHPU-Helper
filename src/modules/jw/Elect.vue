@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 选课（新教务 xjwxt stdElectCourse）：轮次说明、课程/教学班列表、余量与选课/退选。
+ * 选课（新教务 xjwxt stdElectCourse）：多轮次入口、课程/教学班列表、余量与选课/退选、抢课。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { goBack } from '@/nav'
 import { showConfirm } from '@/core/ui/dialog'
 import { withJw, ensureJw } from '@/core/auth/tickets'
@@ -12,23 +12,43 @@ import {
   getElectLessons,
   getElectCounts,
   electLesson,
+  electLessonRaw,
+  electedIdSet,
   type ElectNotice,
   type ElectLesson
 } from './api'
+import { classifyElectMessage, type ElectProfile } from './elect'
 
 const WD = ['一', '二', '三', '四', '五', '六', '日']
+/** 抢课每轮间隔与最长持续时间 */
+const GRAB_INTERVAL_MS = 600
+const GRAB_MAX_MS = 15 * 60 * 1000
 
 const loading = ref(true)
 const reloading = ref(false)
 const err = ref('')
 const notice = ref<ElectNotice | null>(null)
-const profileId = ref('')
+const profiles = ref<ElectProfile[]>([])
+const activeId = ref('')
 const lessons = ref<ElectLesson[]>([])
 const keyword = ref('')
 const busyId = ref(0)
 const msg = ref('')
 const msgOk = ref(true)
 let msgTimer: number | undefined
+
+interface GrabTask {
+  profileId: string
+  lessonId: number
+  name: string
+  attempts: number
+  lastMsg: string
+  running: boolean
+}
+const grab = ref<GrabTask | null>(null)
+let grabToken = 0
+let wakeLock: any = null
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 const elected = computed(() => lessons.value.filter((l) => l.elected))
 
@@ -66,24 +86,35 @@ function quota(l: ElectLesson): { text: string; full: boolean } {
   return { text: `已选 ${l.sc}/${l.lc} · 余 ${Math.max(0, l.lc - l.sc)}`, full: false }
 }
 
-async function load(force = false) {
+async function fetchNotice(force = false) {
+  await withJw(async (cred) => {
+    if (force) await ensureJw(true)
+    const n = await getElectNotice(cred)
+    notice.value = n
+    profiles.value = n.profiles || []
+    // 只有一个轮次时直接进入；有多个轮次时先让用户点选要进哪一个
+    if (profiles.value.length === 1) activeId.value = profiles.value[0].id
+    else if (activeId.value && !profiles.value.some((p) => p.id === activeId.value)) activeId.value = ''
+  })
+}
+
+async function loadProfile(id = activeId.value, force = false) {
+  if (!id) {
+    lessons.value = []
+    loading.value = false
+    return
+  }
   loading.value = true
   err.value = ''
   try {
     await withJw(async (cred) => {
       if (force) await ensureJw(true)
-      const n = await getElectNotice(cred)
-      notice.value = n
-      profileId.value = n.profileId
-      if (!n.profileId) {
-        lessons.value = []
-        return
-      }
-      const def = await getElectDefault(cred, n.profileId)
+      const def = await getElectDefault(cred, id)
       const [raw, counts] = await Promise.all([
-        getElectLessons(cred, n.profileId, new Set([...(def.electedIds || []).map(Number), ...def.taked.map((x) => x.id)])),
+        getElectLessons(cred, id, new Set([...(def.electedIds || []).map(Number), ...def.taked.map((x) => x.id)])),
         getElectCounts(cred, def.projectId, def.semesterId).catch(() => ({} as Record<string, { sc: number; lc: number }>))
       ])
+      if (activeId.value !== id) return
       const seen = new Set(raw.map((x) => x.id))
       const list = [...raw]
       // 已选但不在候选列表里的也带上（避免"选了却看不到"）
@@ -104,8 +135,34 @@ async function load(force = false) {
   loading.value = false
 }
 
+async function load(force = false) {
+  loading.value = true
+  err.value = ''
+  try {
+    await fetchNotice(force)
+    if (activeId.value) await loadProfile(activeId.value, force)
+    else loading.value = false
+  } catch (e: any) {
+    err.value = String(e?.message || e)
+    loading.value = false
+  }
+}
+
+async function chooseProfile(p: ElectProfile) {
+  if (grab.value?.running) {
+    showMsg('抢课进行中，请先停止再切换轮次', false)
+    return
+  }
+  if (activeId.value === p.id && lessons.value.length) return
+  activeId.value = p.id
+  keyword.value = ''
+  err.value = ''
+  msg.value = ''
+  await loadProfile(p.id)
+}
+
 async function reloadAll() {
-  if (reloading.value) return
+  if (reloading.value || grab.value?.running) return
   reloading.value = true
   err.value = ''
   try {
@@ -121,6 +178,10 @@ async function reloadAll() {
 
 async function act(l: ElectLesson, elect: boolean) {
   if (busyId.value) return
+  if (grab.value?.running) {
+    showMsg('抢课进行中，请先停止再进行选课/退选', false)
+    return
+  }
   const label = l.sub ? `${l.name}（${l.sub}）` : l.name
   const sure = await showConfirm({
     title: elect ? '确认选课' : '确认退选',
@@ -132,15 +193,139 @@ async function act(l: ElectLesson, elect: boolean) {
   busyId.value = l.id
   msg.value = ''
   try {
-    const r = await withJw((cred) => electLesson(cred, profileId.value, l.id, elect), { sessionOnly: true })
+    const r = await withJw((cred) => electLesson(cred, activeId.value, l.id, elect), { sessionOnly: true })
     showMsg(r.message, r.ok)
-    if (r.ok) await load(false)
+    if (r.ok) await loadProfile(activeId.value)
   } catch (e: any) {
     showMsg(String(e?.message || e), false)
   }
   busyId.value = 0
 }
 
+/* ---------------- 抢课 ---------------- */
+
+async function acquireWakeLock() {
+  try {
+    wakeLock = await (navigator as any)?.wakeLock?.request?.('screen')
+  } catch {
+    wakeLock = null
+  }
+}
+
+function releaseWakeLock() {
+  try {
+    wakeLock?.release?.()
+  } catch {
+    /* 忽略 */
+  }
+  wakeLock = null
+}
+
+function vibrate(ms: number) {
+  try {
+    (navigator as any)?.vibrate?.(ms)
+  } catch {
+    /* 忽略 */
+  }
+}
+
+function stopGrab() {
+  grabToken++
+  if (grab.value) grab.value.running = false
+  releaseWakeLock()
+}
+
+async function confirmElected(profileId: string, lessonId: number): Promise<boolean> {
+  try {
+    const ok = await withJw(async (cred) => electedIdSet(await getElectDefault(cred, profileId)).has(lessonId))
+    return ok === true
+  } catch {
+    return false
+  }
+}
+
+async function startGrab(l: ElectLesson) {
+  if (grab.value?.running) {
+    showMsg('已有抢课任务进行中，请先停止', false)
+    return
+  }
+  const profileId = activeId.value
+  if (!profileId) return
+  const label = l.sub ? `${l.name}（${l.sub}）` : l.name
+  const sure = await showConfirm({
+    title: '开始抢课',
+    message: `${label} · ${l.no}\n\n会持续提交选课请求，直到成功、被明确拒绝或手动停止（最长 15 分钟）。抢课期间请保持 App 在前台。`,
+    okText: '开始抢课'
+  })
+  if (!sure) return
+  const token = ++grabToken
+  const task: GrabTask = { profileId, lessonId: l.id, name: label, attempts: 0, lastMsg: '准备中…', running: true }
+  grab.value = task
+  void acquireWakeLock()
+  const deadline = Date.now() + GRAB_MAX_MS
+  const unknown = new Map<string, number>()
+  let ok = false
+  let finalMsg = '抢课已停止'
+  while (task.running && token === grabToken && Date.now() < deadline) {
+    task.attempts++
+    let message = ''
+    try {
+      const r = await withJw((cred) => electLessonRaw(cred, profileId, l.id, true), { sessionOnly: true })
+      message = r.message || ''
+    } catch (e: any) {
+      message = String(e?.message || e || '请求失败')
+      if (/账号已切换|已切换账号/.test(message)) {
+        finalMsg = '抢课已停止：账号已切换'
+        break
+      }
+    }
+    if (!task.running || token !== grabToken) break
+    task.lastMsg = message || '已发送选课请求'
+    const verdict = classifyElectMessage(message)
+    if (verdict === 'success') {
+      // 以已选列表为准，不只信提示文案
+      if (await confirmElected(profileId, l.id)) {
+        ok = true
+        finalMsg = `抢课成功：${label}`
+        break
+      }
+    } else if (verdict === 'fatal') {
+      finalMsg = `抢课停止：${message}`
+      break
+    } else if (verdict === 'unknown') {
+      const n = (unknown.get(message) || 0) + 1
+      unknown.set(message, n)
+      if (n >= 3) {
+        finalMsg = `抢课停止：${message}`
+        break
+      }
+    }
+    await sleep(GRAB_INTERVAL_MS)
+  }
+  if (!ok) {
+    if (Date.now() >= deadline) finalMsg = '抢课已停止：已超过 15 分钟'
+    else if (!task.running) finalMsg = '已停止抢课'
+  }
+  task.running = false
+  grabToken++
+  releaseWakeLock()
+  showMsg(finalMsg, ok)
+  vibrate(ok ? 120 : 30)
+  if (ok) {
+    if (grab.value === task) grab.value = null
+    if (activeId.value === profileId) await loadProfile(profileId)
+  } else {
+    const cur = task
+    setTimeout(() => {
+      if (grab.value === cur) grab.value = null
+    }, 5000)
+  }
+}
+
+onBeforeUnmount(() => {
+  grabToken++
+  releaseWakeLock()
+})
 onMounted(() => load())
 </script>
 
@@ -171,10 +356,27 @@ onMounted(() => load())
         <p v-if="notice.notice" class="n-small">注意：{{ notice.notice }}</p>
       </section>
 
-      <p v-if="loading && !lessons.length" class="empty">正在加载选课数据…</p>
-      <p v-else-if="notice && !profileId" class="empty">{{ notice.text || '当前没有开放的选课轮次。' }}</p>
+      <!-- 选课轮次：页面同时有多个轮次时逐个列出，点哪个进哪个 -->
+      <section v-if="profiles.length" class="rounds">
+        <div class="sec-t">选课轮次（{{ profiles.length }}）<span v-if="profiles.length > 1 && !activeId" class="r-hint">点击进入</span></div>
+        <button
+          v-for="p in profiles"
+          :key="p.id"
+          type="button"
+          class="round"
+          :class="{ on: p.id === activeId }"
+          @click="chooseProfile(p)"
+        >
+          <span class="r-name">{{ p.name }}</span>
+          <span class="r-arrow">{{ p.id === activeId ? '当前' : '进入 ›' }}</span>
+        </button>
+        <p v-if="profiles.length > 1 && !activeId && !loading" class="empty r-tip">有多个选课轮次，请先点选要进入的轮次。</p>
+      </section>
 
-      <template v-if="profileId">
+      <p v-if="loading && !lessons.length" class="empty">正在加载选课数据…</p>
+      <p v-else-if="notice && !profiles.length" class="empty">{{ notice.text || '当前没有开放的选课轮次。' }}</p>
+
+      <template v-if="activeId">
         <!-- 已选 -->
         <section v-if="elected.length" class="taken">
           <div class="sec-t">已选（{{ elected.length }}）</div>
@@ -220,9 +422,17 @@ onMounted(() => load())
             <div class="c-foot">
               <span class="quota" :class="{ full: quota(l).full }">{{ quota(l).text }}</span>
               <button
+                v-if="!l.elected"
+                class="act grab"
+                :disabled="!!busyId || !!grab?.running"
+                @click="startGrab(l)"
+              >
+                抢课
+              </button>
+              <button
                 class="act"
                 :class="{ off: l.elected }"
-                :disabled="!!busyId || (!l.elected && quota(l).full)"
+                :disabled="!!busyId || (!l.elected && quota(l).full) || !!grab?.running"
                 @click="act(l, !l.elected)"
               >
                 {{ busyId === l.id ? '处理中…' : l.elected ? (l.withdrawable ? '退选' : '已选') : quota(l).full ? '已满' : '选课' }}
@@ -231,6 +441,15 @@ onMounted(() => load())
           </article>
         </section>
       </template>
+    </div>
+
+    <!-- 抢课状态条 -->
+    <div v-if="grab" class="grab-bar" :class="{ done: !grab.running }">
+      <div class="g-info">
+        <b>{{ grab.running ? '抢课中' : '抢课已结束' }} · {{ grab.name }}</b>
+        <small>第 {{ grab.attempts }} 次 · {{ grab.lastMsg }}</small>
+      </div>
+      <button v-if="grab.running" type="button" class="g-stop" @click="stopGrab">停止</button>
     </div>
   </div>
 </template>
@@ -524,5 +743,106 @@ onMounted(() => load())
 }
 .act:disabled {
   opacity: 0.5;
+}
+
+.rounds {
+  margin-top: 12px;
+}
+.r-hint {
+  margin-left: 6px;
+  font-weight: 500;
+  color: var(--md-on-surface-3);
+}
+.round {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  margin-top: 6px;
+  border: 1px solid var(--md-outline);
+  border-radius: 8px;
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.round.on {
+  border-color: var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary) 10%, var(--md-surface));
+}
+.r-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.r-arrow {
+  flex: none;
+  font-size: 12px;
+  color: var(--md-primary);
+  font-weight: 600;
+}
+.r-tip {
+  margin: 8px 0 0;
+}
+.act.grab {
+  background: transparent;
+  border-color: var(--md-primary);
+  color: var(--md-primary);
+  margin-right: 6px;
+}
+.grab-bar {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(12px + var(--safe-bottom));
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--md-inverse-surface, #2f3033);
+  color: var(--md-inverse-on-surface, #f1f0f4);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+}
+.grab-bar.done {
+  opacity: 0.92;
+}
+.g-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.g-info b {
+  font-size: 12.5px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.g-info small {
+  font-size: 11px;
+  line-height: 1.45;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.g-stop {
+  flex: none;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--md-error);
+  color: var(--md-on-error, #fff);
+  font-size: 12.5px;
+  font-weight: 700;
 }
 </style>

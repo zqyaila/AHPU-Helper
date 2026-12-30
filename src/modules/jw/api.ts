@@ -9,6 +9,7 @@
  */
 import { CookieJar, request, BROWSER_UA, type Res } from '@/api/campus/http'
 import { parseAfter, parseJsLiteral } from './jslit'
+import { parseElectProfiles, type ElectProfile } from './elect'
 
 const CAS = 'http://ids.ahpu.edu.cn/authserver/login'
 const CAS_TLS = 'https://ids.ahpu.edu.cn/authserver/login'
@@ -863,6 +864,9 @@ export async function getPlan(cred: JwCred): Promise<PlanData> {
 /* ---------------- 选课 ---------------- */
 
 export interface ElectNotice {
+  /** 页面上的全部选课轮次（可能同时有多个，如正常选课 + 重修选课） */
+  profiles: ElectProfile[]
+  /** 第一个轮次的 id（兼容旧用法；没有轮次时为空） */
   profileId: string
   title: string
   rounds: string[]
@@ -875,7 +879,8 @@ export interface ElectNotice {
 export async function getElectNotice(cred: JwCred): Promise<ElectNotice> {
   const r = await xjwFetch(cred, '/stdElectCourse.action', { referer: BASE + '/homeExt.action' })
   const html = r.data
-  const profileId = /electionProfile\.id=(\d+)/.exec(html)?.[1] || ''
+  const profiles = parseElectProfiles(html)
+  const profileId = profiles[0]?.id || ''
   const title = htmlText(/<h2[^>]*>([\s\S]*?)<\/h2>/i.exec(html)?.[1] || '')
   const plainText = htmlText(html)
   const rounds: string[] = []
@@ -888,7 +893,7 @@ export async function getElectNotice(cred: JwCred): Promise<ElectNotice> {
   }
   const limits = (/(?:选课限制)\s*([\s\S]*?)(?=注意事项|进入选课|$)/.exec(plainText)?.[1] || '').trim()
   const notice = (/(?:注意事项)\s*([\s\S]*?)(?=进入选课|$)/.exec(plainText)?.[1] || '').trim()
-  return { profileId, title, rounds: rounds.slice(0, 4), limits, notice, text: profileId ? '' : plainText }
+  return { profiles, profileId, title, rounds: rounds.slice(0, 4), limits, notice, text: profiles.length ? '' : plainText }
 }
 
 export interface ElectArrange {
@@ -973,6 +978,20 @@ function normalizeElect(l: any, elected: boolean): ElectLesson {
   }
 }
 
+/** 已选课程 id 集合（electedIds 与已选列表合并） */
+export function electedIdSet(def: ElectDefault): Set<number> {
+  const ids = new Set<number>()
+  for (const id of def.electedIds || []) {
+    const n = Number(id)
+    if (Number.isFinite(n)) ids.add(n)
+  }
+  for (const t of def.taked || []) {
+    const n = Number(t.id)
+    if (Number.isFinite(n)) ids.add(n)
+  }
+  return ids
+}
+
 export interface ElectDefault {
   projectId: string
   /** 选课目标学期（如 202 是下学期） */
@@ -1035,13 +1054,16 @@ export async function getElectCounts(
   return out
 }
 
-/** 选课 / 退课：POST batchOperator；返回服务端提示文本 */
-export async function electLesson(
+/**
+ * 选课 / 退课：只发一次 batchOperator，返回教务提示文本，不复查结果。
+ * 抢课循环逐次调用它；单次选课仍需走 electLesson 以已选列表为准确认。
+ */
+export async function electLessonRaw(
   cred: JwCred,
   profileId: string,
   lessonId: number,
   elect: boolean
-): Promise<{ ok: boolean; message: string }> {
+): Promise<{ message: string }> {
   const flag = elect ? 'true' : 'false'
   const r = await xjwFetch(cred, `/stdElectCourse!batchOperator.action?profileId=${encodeURIComponent(profileId)}`, {
     method: 'POST',
@@ -1053,22 +1075,24 @@ export async function electLesson(
     },
     referer: `${BASE}/stdElectCourse!defaultPage.action?electionProfile.id=${profileId}`
   })
-  const note = htmlText(r.data) || '教务没有返回提示'
+  return { message: htmlText(r.data) || '' }
+}
+
+/** 选课 / 退课：POST batchOperator 并复查已选列表确认；返回服务端提示文本 */
+export async function electLesson(
+  cred: JwCred,
+  profileId: string,
+  lessonId: number,
+  elect: boolean
+): Promise<{ ok: boolean; message: string }> {
+  const raw = await electLessonRaw(cred, profileId, lessonId, elect)
+  const note = raw.message || '教务没有返回提示'
   // 返回文案只作为提示：是否成功以重新拉取的已选课程状态为准（不能靠匹配“成功”二字，
   // 教务改一下提示文案就会误报；写操作也不能自动重试）
   let confirmed = false
   try {
     const def = await getElectDefault(cred, profileId)
-    const ids = new Set<number>()
-    for (const id of def.electedIds || []) {
-      const n = Number(id)
-      if (Number.isFinite(n)) ids.add(n)
-    }
-    for (const t of def.taked || []) {
-      const n = Number(t.id)
-      if (Number.isFinite(n)) ids.add(n)
-    }
-    confirmed = ids.has(Number(lessonId)) === elect
+    confirmed = electedIdSet(def).has(Number(lessonId)) === elect
   } catch {
     return { ok: false, message: `${note}（没能确认结果，请点刷新查看已选课程）` }
   }
