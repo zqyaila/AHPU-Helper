@@ -51,14 +51,28 @@ export function parseElectProfiles(html: string): ElectProfile[] {
 
   const contextOf = (index: number) => {
     const seg = s.slice(Math.max(0, index - 6000), index)
-    const heads = seg.match(/<h[1-4]\b[^>]*>[\s\S]*?<\/h[1-4]>/gi) || []
-    let name = heads.length ? stripHtml(heads[heads.length - 1]) : ''
-    if (!name) {
-      // 没有标题标签时，从前面文字里找「XXXX-XXXX学年…选课…」这类标题
-      const plain = stripHtml(seg)
-      const tm = /(?:20\d{2}\s*[-–—]\s*20\d{2}\s*学年[^。；]{2,60}选课[^。；]{0,60})/.exec(plain)
-      name = tm ? tm[0].trim().slice(0, 80) : ''
+    const plain = stripHtml(seg)
+    // 标题：优先按「20xx-20xx学年…选课…」文字取（页面的标题常不是最后一个标题标签，
+    // 每个轮次末尾还有「注意事项」这类小标题，取最后一个 h 标签会拿到它）。
+    let name = ''
+    const tre = /20\d{2}\s*[-–—]\s*20\d{2}\s*学年[\s\S]{0,100}?(?=选课轮次|开放于|选课开放时间|退课开放时间|选课限制|$)/g
+    let tm: RegExpExecArray | null
+    while ((tm = tre.exec(plain))) {
+      const t = tm[0].replace(/\s+/g, ' ').trim()
+      if (t && /选课|轮次/.test(t)) name = t
     }
+    if (!name) {
+      // 没有这类文字时退回标题标签，但跳过「注意事项 / 选课限制 / 选课轮次」等小标题
+      const heads = seg.match(/<h[1-4]\b[^>]*>[\s\S]*?<\/h[1-4]>/gi) || []
+      for (let i = heads.length - 1; i >= 0; i--) {
+        const t = stripHtml(heads[i])
+        if (t && !/^(注意事项|选课限制|选课轮次|退课)/.test(t)) {
+          name = t
+          break
+        }
+      }
+    }
+    name = name.slice(0, 100)
     const times = seg.match(/选课开放时间\s*[:：]?\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?)\s*[-–—~至]\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?)/g) || []
     let beginText = ''
     let endText = ''

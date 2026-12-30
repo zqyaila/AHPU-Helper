@@ -31,6 +31,26 @@ test('选课：页面有两个轮次时都解析出来，标题取 h2、开放�
   assert.equal(parseElectProfiles(html + html).length, 2)
 })
 
+test('选课：轮次块末尾有「注意事项」小标题时，轮次名仍取课程标题而不是注意事项', () => {
+  const block = (id, title) => `
+    <div class="elect-item">
+      <h2>${title}</h2>
+      <p>选课轮次 1 开放于 2026-12-30 08:00</p>
+      <p>选课开放时间: 2026-12-30 13:00 - 2026-12-31 07:00</p>
+      <p>选课限制：选课限制校区规则 , 不开放重修（不要和只开放重修一起使用） , 抢选（限制授课对象） , 选课时间冲突检查</p>
+      <h3>注意事项</h3>
+      <p>选课过程中如有疑问，请咨询所在学院教学办公室。</p>
+      <a href="stdElectCourse!defaultPage.action?electionProfile.id=${id}">进入选课</a>
+    </div>`
+  const html = block('3144', '2026-2027学年2学期 学生选课（第1轮次）-交叉平台、跨学期课程') +
+    block('3146', '2026-2027学年2学期 学生选课（第1轮次）-培养方案规定课程')
+  const ps = parseElectProfiles(html)
+  assert.deepEqual(ps.map((p) => p.id), ['3144', '3146'])
+  assert.equal(ps[0].name, '2026-2027学年2学期 学生选课（第1轮次）-交叉平台、跨学期课程')
+  assert.equal(ps[1].name, '2026-2027学年2学期 学生选课（第1轮次）-培养方案规定课程')
+  assert.deepEqual([ps[1].beginText, ps[1].endText], ['2026-12-30 13:00', '2026-12-31 07:00'])
+})
+
 test('选课：第二轮次入口写在按钮/选项/脚本里也能识别，不因找到第一个就停止', () => {
   const html = `
     <h2>第一轮</h2>
