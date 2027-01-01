@@ -604,7 +604,8 @@ async function doReset() {
           <svg class="fold-chev" :class="{ open: showFilter }" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
         </button>
 
-        <div v-show="showFilter" class="fold-body">
+        <div class="fold-collapse" :class="{ open: showFilter }" :inert="!showFilter || undefined">
+          <div class="fold-body">
           <div class="chips lvl-tabs">
             <button class="chip-opt" :class="{ on: filterIsSimple }" @click="setMode('simple')">普通筛选</button>
             <button class="chip-opt" :class="{ on: !filterIsSimple }" @click="setMode('advanced')">高级筛选</button>
@@ -763,6 +764,7 @@ async function doReset() {
             </button>
           </div>
         </div>
+        </div>
       </section>
       </template>
 
@@ -800,7 +802,8 @@ async function doReset() {
             <svg class="fold-chev" :class="{ open: showPending }" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
           </button>
 
-          <div v-show="showPending" class="fold-body">
+          <div class="fold-collapse" :class="{ open: showPending }" :inert="!showPending || undefined">
+          <div class="fold-body">
             <div class="pending-box">
               <div class="pending-hd">
                 <span>已排期</span>
@@ -822,6 +825,7 @@ async function doReset() {
               </div>
             </div>
           </div>
+        </div>
         </div>
 
         <div class="row">
@@ -1232,23 +1236,33 @@ async function doReset() {
 .fold-chev {
   flex: none;
   color: var(--md-on-surface-3);
-  transition: transform 0.2s;
+  transition: transform var(--m-icon) var(--ease-spring);
 }
 
 .fold-chev.open {
   transform: rotate(180deg);
 }
 
-.fold-body {
-  padding-top: 6px;
-  animation: foldIn 0.18s ease;
+/* 真正的展开/收起双向动画：grid 0fr↔1fr 自适应内容高度，快速连点可打断反向 */
+.fold-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--m-collapse) var(--ease-standard),
+    opacity var(--m-icon) var(--ease-standard);
 }
-
-@keyframes foldIn {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
+.fold-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.fold-body {
+  min-height: 0;
+  overflow: hidden;
+  padding-top: 6px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold-collapse { transition: none; }
 }
 
 /* 学院标签较多时在内部滚动，不把页面撑长 */
@@ -1346,10 +1360,13 @@ async function doReset() {
   font-weight: 600;
   border: 1px solid transparent;
   transition:
-    background-color 0.15s var(--ease-standard),
-    color 0.15s var(--ease-standard),
-    border-color 0.15s var(--ease-standard);
+    background-color var(--m-icon) var(--ease-standard),
+    color var(--m-icon) var(--ease-standard),
+    border-color var(--m-icon) var(--ease-standard),
+    transform var(--m-press) var(--ease-standard);
 }
+.chip-opt:active { transform: scale(0.96); }
+@media (prefers-reduced-motion: reduce) { .chip-opt:active { transform: none; } }
 
 .chip-opt.on {
   background: var(--md-primary-container);
@@ -1590,7 +1607,7 @@ async function doReset() {
   inset: 0;
   background: var(--md-surface-3);
   border-radius: var(--radius-full);
-  transition: background-color 0.2s var(--ease-standard);
+  transition: background-color var(--m-icon) var(--ease-standard);
   cursor: pointer;
 }
 
@@ -1603,7 +1620,7 @@ async function doReset() {
   top: 3px;
   background: #fff;
   border-radius: 50%;
-  transition: transform 0.2s var(--ease-standard);
+  transition: transform var(--m-icon) var(--ease-spring);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 

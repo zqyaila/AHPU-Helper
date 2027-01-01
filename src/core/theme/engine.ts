@@ -487,18 +487,97 @@ export function registerPack(pack: any, opts: { builtin?: boolean } = {}): void 
   if (inited && themeState.packId === pack.id) apply()
 }
 
-export function setMode(mode: ThemeMode): void {
-  if (mode !== 'light' && mode !== 'dark' && mode !== 'auto') return
-  themeState.mode = mode
-  persistState()
-  if (inited) apply()
+export interface ThemeOrigin {
+  x: number
+  y: number
 }
 
-export function setPack(packId: string): boolean {
+let themeFadeTimer: ReturnType<typeof setTimeout> | null = null
+let activeVt: any = null
+
+function reducedMotion(): boolean {
+  try {
+    return !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  } catch {
+    return false
+  }
+}
+
+function ensureVtStyle(): void {
+  if (document.getElementById('erke-vt-style')) return
+  const style = document.createElement('style')
+  style.id = 'erke-vt-style'
+  style.textContent = `
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
+::view-transition-old(root){z-index:1}
+::view-transition-new(root){z-index:2;animation:erke-vt-in var(--m-theme,320ms) var(--ease-standard) both}
+@keyframes erke-vt-in{from{clip-path:circle(0 at var(--vt-x,50%) var(--vt-y,50%))}to{clip-path:circle(var(--vt-r,120vmax) at var(--vt-x,50%) var(--vt-y,50%))}}
+`
+  document.head.appendChild(style)
+}
+
+/**
+ * 主题切换的视觉层（不改变主题逻辑）：
+ * 1. 支持 View Transitions 且用户未开启减少动态效果：从点击位置圆形扩散换肤，连点会取消上一次；
+ * 2. 不支持时：短暂给 html 加 theme-fading，让颜色平滑过渡；
+ * 3. 首次启动/程序化切换（无 origin）或减少动态效果：直接生效，不播放动画。
+ */
+function applyWithThemeMotion(origin?: ThemeOrigin): void {
+  if (typeof document === 'undefined') {
+    apply()
+    return
+  }
+  const root = document.documentElement
+  if (!origin || reducedMotion()) {
+    apply()
+    return
+  }
+  const startVT = (document as any).startViewTransition
+  if (typeof startVT === 'function') {
+    try {
+      activeVt?.skipTransition?.()
+      const vw = window.innerWidth || 360
+      const vh = window.innerHeight || 640
+      const r = Math.ceil(Math.hypot(Math.max(origin.x, vw - origin.x), Math.max(origin.y, vh - origin.y)))
+      root.style.setProperty('--vt-x', `${Math.round(origin.x)}px`)
+      root.style.setProperty('--vt-y', `${Math.round(origin.y)}px`)
+      root.style.setProperty('--vt-r', `${r}px`)
+      ensureVtStyle()
+      const vt = startVT.call(document, () => apply())
+      activeVt = vt
+      if (vt?.finished?.finally) {
+        vt.finished.finally(() => {
+          if (activeVt === vt) activeVt = null
+        })
+      }
+      return
+    } catch {
+      /* 能力不可用或调用失败时退回淡色过渡 */
+    }
+  }
+  root.classList.add('theme-fading')
+  apply()
+  if (themeFadeTimer) clearTimeout(themeFadeTimer)
+  themeFadeTimer = setTimeout(() => {
+    root.classList.remove('theme-fading')
+    themeFadeTimer = null
+  }, 380)
+}
+
+export function setMode(mode: ThemeMode, origin?: ThemeOrigin): void {
+  if (mode !== 'light' && mode !== 'dark' && mode !== 'auto') return
+  if (themeState.mode === mode) return
+  themeState.mode = mode
+  persistState()
+  if (inited) applyWithThemeMotion(origin)
+}
+
+export function setPack(packId: string, origin?: ThemeOrigin): boolean {
   if (packId !== DEFAULT_ID && !packs.has(packId)) return false
+  if (themeState.packId === packId) return true
   themeState.packId = packId
   persistState()
-  if (inited) apply()
+  if (inited) applyWithThemeMotion(origin)
   return true
 }
 

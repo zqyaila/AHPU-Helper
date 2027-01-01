@@ -1,6 +1,9 @@
-.mode {display:flex;padding:3px;background:var(--md-surface-2);border-radius:12px}
-.a-switch {padding:8px 14px;border-radius:9px;color:var(--md-on-surface-2);font-size:13px}
-.a-switch.on {background:var(--md-surface);box-shadow:var(--shadow-1);font-weight:700;color:var(--md-primary)}
+.mode {position:relative;display:flex;padding:3px;background:var(--md-surface-2);border-radius:12px}
+.mode-ind {position:absolute;left:0;top:0;z-index:0;border-radius:9px;background:var(--md-surface);box-shadow:var(--shadow-1);opacity:0;transition:transform var(--m-tab) var(--ease-natural);pointer-events:none}
+.mode-ind.ready {opacity:1}
+.a-switch {position:relative;z-index:1;padding:8px 14px;border-radius:9px;color:var(--md-on-surface-2);font-size:13px;background:transparent;transition:color var(--m-icon) var(--ease-standard),transform var(--m-press) var(--ease-standard)}
+.a-switch.on {font-weight:700;color:var(--md-primary);background:transparent;box-shadow:none}
+.a-switch:active {transform:scale(0.96)}
 .a-top {
   position:relative;overflow:hidden;border-radius:var(--radius-xl) var(--radius-xl) 0 0;
   background:linear-gradient(120deg,var(--md-primary-container),var(--md-secondary-container));
@@ -15,13 +18,17 @@
 }
 .a-big {font-size:clamp(36px,10.8vw,58px);font-weight:750;line-height:1.1;letter-spacing:-2px;margin-bottom:8px}
 .a-big span {font-weight:400;color:var(--md-primary);font-size:.77em}
-.week-days {display:grid;grid-template-columns:repeat(7,1fr);background:var(--md-surface);padding:9px 5px;border-radius:0 0 var(--radius-lg) var(--radius-lg);box-shadow:var(--shadow-1)}
-.week-days button {display:grid;justify-items:center;gap:2px;font-size:11px;color:var(--md-on-surface-3);padding:5px 0;border-radius:var(--radius-md);margin:0 2px}
-.week-days b {font-size:16px;color:var(--md-on-surface)}
-.week-days i {width:4px;height:4px;border-radius:50%}
+.week-days {position:relative;display:grid;grid-template-columns:repeat(7,1fr);background:var(--md-surface);padding:9px 5px;border-radius:0 0 var(--radius-lg) var(--radius-lg);box-shadow:var(--shadow-1)}
+.day-ind {position:absolute;left:0;top:0;z-index:0;border-radius:var(--radius-md);background:var(--md-primary);opacity:0;transition:transform var(--m-tab) var(--ease-natural);pointer-events:none}
+.day-ind.ready {opacity:1}
+.day-ind.moving {box-shadow:0 4px 10px -4px color-mix(in srgb,var(--md-primary) 60%,transparent)}
+.week-days button {position:relative;z-index:1;display:grid;justify-items:center;gap:2px;font-size:11px;color:var(--md-on-surface-3);padding:5px 0;border-radius:var(--radius-md);margin:0 2px;background:transparent;transition:color var(--m-icon) var(--ease-standard),transform var(--m-press) var(--ease-standard)}
+.week-days button:active {transform:scale(0.93)}
+.week-days b {font-size:16px;color:var(--md-on-surface);transition:color var(--m-icon) var(--ease-standard)}
+.week-days i {width:4px;height:4px;border-radius:50%;transition:background var(--m-icon) var(--ease-standard)}
 .week-days .mark {background:var(--md-primary)}
 .week-days .today b {color:var(--md-primary)}
-.week-days .selected {background:var(--md-primary);color:var(--md-on-primary)}
+.week-days .selected {color:var(--md-on-primary);background:transparent}
 .week-days .selected b {color:inherit}
 .week-days .selected .mark {background:currentColor}
 .a-bar,.a-sec-h {display:flex;align-items:center;margin:15px 0 5px}
@@ -63,6 +70,27 @@ h2 {font-size:18px;margin:0}
 
 /* 跨日二课折叠：默认收起，点「查看更多」展开 */
 .cross-box {margin-top:6px}
-.cross-btn {display:block;width:100%;min-height:42px;border:1px dashed var(--md-outline);border-radius:12px;background:transparent;color:var(--md-on-surface-2);font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.cross-btn:active {background:var(--md-surface-2)}
-.cross-box .a-row:first-of-type {margin-top:6px}
+.cross-btn {display:block;width:100%;min-height:42px;border:1px dashed var(--md-outline);border-radius:12px;background:transparent;color:var(--md-on-surface-2);font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--m-icon) var(--ease-standard),transform var(--m-press) var(--ease-standard)}
+.cross-btn:active {background:var(--md-surface-2);transform:scale(0.99)}
+.cross-collapse {display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows var(--m-collapse) var(--ease-standard),opacity var(--m-icon) var(--ease-standard)}
+.cross-collapse.open {grid-template-rows:1fr;opacity:1}
+.cross-inner {min-height:0;overflow:hidden}
+.cross-inner .a-row:first-of-type {margin-top:6px}
+
+/* 首屏日程轻微错峰入场（只播一次）；进行中节点一次柔和脉冲 */
+.m-rise {animation:m-rise var(--m-list) var(--ease-natural) both;animation-delay:calc(var(--i,0) * var(--m-stagger-step))}
+@keyframes m-rise {from {opacity:0;transform:translateY(6px)} to {opacity:1;transform:none}}
+.live .a-axis i::after {content:'';position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--md-primary);opacity:0;animation:live-pulse 1.4s var(--ease-standard) 1}
+@keyframes live-pulse {0% {transform:scale(.5);opacity:.55} 70% {opacity:0} 100% {transform:scale(1.5);opacity:0}}
+@media (prefers-reduced-motion: reduce) {.m-rise {animation:none} .live .a-axis i::after {animation:none} .cross-collapse {transition:none}}
+
+/* 日程/周览与切换日期：日程区域轻量方向淡入，顶部日期条保持稳定 */
+.agenda.view-fade {animation: agenda-fade var(--m-tab-fast) var(--ease-standard) backwards}
+.agenda.view-from-right {animation: agenda-from-right var(--m-tab-fast) var(--ease-natural) backwards}
+.agenda.view-from-left {animation: agenda-from-left var(--m-tab-fast) var(--ease-natural) backwards}
+@keyframes agenda-fade {from {opacity:.55} to {opacity:1}}
+@keyframes agenda-from-right {from {opacity:.55;transform:translateX(10px)} to {opacity:1;transform:none}}
+@keyframes agenda-from-left {from {opacity:.55;transform:translateX(-10px)} to {opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce) {
+  .agenda.view-fade,.agenda.view-from-right,.agenda.view-from-left {animation:none}
+}

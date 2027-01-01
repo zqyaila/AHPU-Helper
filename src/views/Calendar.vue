@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useSlidingIndicator } from '@/core/motion/useSlidingIndicator'
+import { prefersReducedMotion } from '@/core/motion'
 import { useRouter } from 'vue-router'
 import {
   getActivities,
@@ -202,9 +204,28 @@ function stCls(s: string): string {
   return ''
 }
 
+/* 视图切换：共享滑动指示器 */
+const segEl = ref<HTMLElement | null>(null)
+const { style: segStyle, ready: segReady } = useSlidingIndicator(
+  segEl,
+  () => segEl.value?.querySelector<HTMLElement>('.seg-item.on') || null,
+  () => [view.value]
+)
+
+/* 翻月：网格按方向轻移淡入，快速连点只保留最后一次 */
+const monthFx = ref('')
+let monthFxRaf = 0
 function shift(delta: number) {
   cursor.value = new Date(y.value, m.value + delta, 1)
+  monthFx.value = ''
+  cancelAnimationFrame(monthFxRaf)
+  if (prefersReducedMotion()) return
+  const cls = delta > 0 ? 'month-from-right' : 'month-from-left'
+  monthFxRaf = requestAnimationFrame(() => {
+    monthFx.value = cls
+  })
 }
+onBeforeUnmount(() => cancelAnimationFrame(monthFxRaf))
 
 function open(a: CalItem) {
   router.push(`/detail/${a.acid}`)
@@ -220,7 +241,8 @@ onMounted(load)
       <p>{{ view === 'mine' ? `我参与 ${mine.length} 个` : `${all.length} 个活动` }}</p>
     </header>
 
-    <div class="seg">
+    <div ref="segEl" class="seg">
+      <span class="seg-ind" :class="{ ready: segReady }" :style="segStyle" aria-hidden="true" />
       <button class="seg-item" :class="{ on: view === 'all' }" @click="switchView('all')">全部活动</button>
       <button class="seg-item" :class="{ on: view === 'mine' }" @click="switchView('mine')">我的日历</button>
     </div>
@@ -236,7 +258,7 @@ onMounted(load)
         <span v-for="w in WEEK" :key="w">{{ w }}</span>
       </div>
 
-      <div class="grid">
+      <div class="grid" :class="monthFx">
         <button
           v-for="c in cells"
           :key="c.key"
@@ -301,6 +323,7 @@ onMounted(load)
 
 /* 视图切换 */
 .seg {
+  position: relative;
   display: flex;
   gap: 6px;
   margin-bottom: 12px;
@@ -308,24 +331,46 @@ onMounted(load)
   background: var(--md-surface-2);
   border-radius: var(--radius-full);
 }
+.seg-ind {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  border-radius: var(--radius-full);
+  background: var(--md-surface);
+  box-shadow: var(--shadow-1);
+  opacity: 0;
+  transition: transform var(--m-tab-fast) var(--ease-natural);
+  pointer-events: none;
+}
+.seg-ind.ready { opacity: 1; }
 
 .seg-item {
+  position: relative;
+  z-index: 1;
   flex: 1;
   height: 34px;
   border-radius: var(--radius-full);
   font-size: 13px;
   font-weight: 600;
   color: var(--md-on-surface-2);
+  background: transparent;
   transition:
-    background-color 0.18s var(--ease-standard),
-    color 0.18s var(--ease-standard),
-    box-shadow 0.18s var(--ease-standard);
+    color var(--m-icon) var(--ease-standard),
+    transform var(--m-press) var(--ease-standard);
 }
+.seg-item:active { transform: scale(0.97); }
 
 .seg-item.on {
-  background: var(--md-surface);
   color: var(--md-primary);
-  box-shadow: var(--shadow-1);
+}
+.month-from-right { animation: month-in-right var(--m-tab-fast) var(--ease-natural) both; }
+.month-from-left { animation: month-in-left var(--m-tab-fast) var(--ease-natural) both; }
+@keyframes month-in-right { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
+@keyframes month-in-left { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .month-from-right, .month-from-left { animation: none; }
+  .seg-item:active { transform: none; }
 }
 
 /* 报名状态角标 */

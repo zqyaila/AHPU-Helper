@@ -390,7 +390,7 @@ onMounted(() => load())
   font-size: 18px;
   line-height: 1;
   color: var(--md-on-surface-3);
-  transition: transform 0.15s;
+  transition: transform var(--m-icon) var(--ease-spring);
 }
 .arrow.open {
   transform: rotate(90deg);

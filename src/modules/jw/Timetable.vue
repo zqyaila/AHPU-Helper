@@ -3,7 +3,8 @@
  * 我的课表（新教务 xjwxt）：一次拿整学期，按周切换查看。
  * 每个格子带节次，点课程/列表可看教师、教室、周次与全部上课时段。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { prefersReducedMotion } from '@/core/motion'
 import { goBack } from '@/nav'
 import BottomSheet from '@/components/BottomSheet.vue'
 import { ensureJw } from '@/core/auth/tickets'
@@ -192,8 +193,27 @@ async function reloadAll() {
   reloading.value = false
 }
 
+/* 周次切换：内容轻量方向过渡（切到更大周从右进，反方向从左进），快速连点只保留最后一次 */
+const weekFx = ref('')
+let weekFxRaf = 0
+function selectWeek(w: number | 'all') {
+  if (selWeek.value === w) return
+  const prev = selWeek.value
+  selWeek.value = w
+  weekFx.value = ''
+  cancelAnimationFrame(weekFxRaf)
+  if (prefersReducedMotion()) return
+  const p = prev === 'all' ? 0 : prev
+  const n = w === 'all' ? 0 : w
+  const cls = n >= p ? 'week-from-right' : 'week-from-left'
+  weekFxRaf = requestAnimationFrame(() => {
+    weekFx.value = cls
+  })
+}
+onBeforeUnmount(() => cancelAnimationFrame(weekFxRaf))
+
 function thisWeek() {
-  if (home.value?.weekNo) selWeek.value = home.value.weekNo
+  if (home.value?.weekNo) selectWeek(home.value.weekNo)
 }
 
 onMounted(() => load())
@@ -225,13 +245,13 @@ onMounted(() => load())
 
     <!-- 周次选择 -->
     <div class="weeks">
-      <button v-for="w in weekChips" :key="String(w)" class="wchip" :class="{ on: selWeek === w, cur: w === home?.weekNo }" @click="selWeek = w">
+      <button v-for="w in weekChips" :key="String(w)" class="wchip" :class="{ on: selWeek === w, cur: w === home?.weekNo }" @click="selectWeek(w)">
         {{ weekLabel(w) }}
       </button>
     </div>
 
     <!-- 课表网格 -->
-    <div class="board">
+    <div class="board" :class="weekFx">
       <div class="head">
         <div class="corner" />
         <div v-for="d in days" :key="d.label" class="dh" :class="{ today: d.today }">
@@ -270,7 +290,7 @@ onMounted(() => load())
     <p v-else-if="!err && table && !weekCourses.length" class="none">这一周没有课。</p>
 
     <!-- 课程清单（当前所选周） -->
-    <section v-if="weekCourses.length" class="clist">
+    <section v-if="weekCourses.length" class="clist" :class="weekFx">
       <div class="cl-h">
         <b>{{ selWeek === 'all' ? '本学期课程' : `第 ${selWeek} 周课程` }}</b>
         <span>{{ weekCourses.length }} 门</span>
@@ -401,6 +421,20 @@ onMounted(() => load())
   color: var(--md-on-surface-2);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  transition:
+    background var(--m-icon) var(--ease-standard),
+    color var(--m-icon) var(--ease-standard),
+    border-color var(--m-icon) var(--ease-standard),
+    transform var(--m-press) var(--ease-standard);
+}
+.wchip:active { transform: scale(0.94); }
+.week-from-right { animation: week-in-right var(--m-tab-fast) var(--ease-natural) both; }
+.week-from-left { animation: week-in-left var(--m-tab-fast) var(--ease-natural) both; }
+@keyframes week-in-right { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
+@keyframes week-in-left { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .week-from-right, .week-from-left { animation: none; }
+  .wchip:active { transform: none; }
 }
 .wchip.cur {
   border-color: var(--md-on-surface-3);
@@ -482,7 +516,9 @@ onMounted(() => load())
   flex-direction: column;
   gap: 1px;
   z-index: 1;
+  transition: transform var(--m-press) var(--ease-standard);
 }
+.blk:active { transform: scale(0.96); }
 .blk b {
   font-size: 9.5px;
   font-weight: 600;
@@ -538,7 +574,9 @@ onMounted(() => load())
   background: transparent;
   text-align: left;
   color: inherit;
+  transition: transform var(--m-press) var(--ease-standard), opacity var(--m-release) var(--ease-standard);
 }
+.cl-row:active { transform: scale(0.985); opacity: 0.9; }
 .cl-bar {
   width: 3px;
   height: 28px;

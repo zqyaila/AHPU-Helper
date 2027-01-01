@@ -227,7 +227,13 @@ onMounted(() => init())
   color: var(--md-on-surface-2);
   font-size: 12px;
   white-space: nowrap;
+  transition:
+    background var(--m-icon) var(--ease-standard),
+    color var(--m-icon) var(--ease-standard),
+    border-color var(--m-icon) var(--ease-standard),
+    transform var(--m-press) var(--ease-standard);
 }
+.sem-chip:active { transform: scale(0.95); }
 .sem-chip.on {
   background: var(--md-on-surface);
   border-color: var(--md-on-surface);

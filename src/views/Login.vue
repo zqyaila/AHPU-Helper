@@ -470,7 +470,10 @@ h1 {
   border-radius: var(--radius-md);
   background: var(--md-surface-1);
   text-align: left;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition:
+    background var(--m-icon) var(--ease-standard),
+    border-color var(--m-icon) var(--ease-standard),
+    transform var(--m-press) var(--ease-standard);
 }
 
 .pick-row:active {

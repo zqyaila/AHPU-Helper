@@ -126,7 +126,7 @@ function onSwitch(e: Event) {
   inset: 0;
   background: var(--md-surface-3);
   border-radius: var(--radius-full);
-  transition: background-color 0.2s var(--ease-standard);
+  transition: background-color var(--m-icon) var(--ease-standard);
   cursor: pointer;
 }
 
@@ -139,7 +139,7 @@ function onSwitch(e: Event) {
   top: 3px;
   background: #fff;
   border-radius: 50%;
-  transition: transform 0.2s var(--ease-standard);
+  transition: transform var(--m-icon) var(--ease-spring);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 
@@ -187,7 +187,11 @@ function onSwitch(e: Event) {
   font-weight: 800;
   font-size: 15px;
   border: 2px solid transparent;
-  transition: 0.18s;
+  transition:
+    transform var(--m-press) var(--ease-standard),
+    background var(--m-icon) var(--ease-standard),
+    border-color var(--m-icon) var(--ease-standard),
+    color var(--m-icon) var(--ease-standard);
 }
 
 .co-ava img {
@@ -222,7 +226,11 @@ function onSwitch(e: Event) {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: 0.18s;
+  transition:
+    transform var(--m-press) var(--ease-standard),
+    background var(--m-icon) var(--ease-standard),
+    color var(--m-icon) var(--ease-standard),
+    border-color var(--m-icon) var(--ease-standard);
 }
 
 .co-a.on .co-ck {

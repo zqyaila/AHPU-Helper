@@ -181,9 +181,16 @@ const entries = computed(() => {
   background: transparent;
   text-align: left;
   color: inherit;
+  transition:
+    transform var(--m-press) var(--ease-standard),
+    opacity var(--m-release) var(--ease-standard);
 }
 .row:active {
-  opacity: 0.65;
+  opacity: 0.7;
+  transform: scale(0.985);
+}
+@media (prefers-reduced-motion: reduce) {
+  .row:active { transform: none; }
 }
 .row:last-child {border:none}
 .no {flex:none;width:40px;height:40px;display:grid;place-items:center;border-radius:12px;background:var(--md-primary-container);color:var(--md-on-primary-container)}

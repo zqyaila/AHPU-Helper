@@ -126,7 +126,7 @@ function useDefault() {
   align-items: flex-end;
   justify-content: center;
   background: color-mix(in srgb, var(--md-on-surface) 40%, transparent);
-  animation: tw-in 0.2s ease-out;
+  animation: tw-in var(--m-tab-fast) var(--ease-standard);
 }
 @keyframes tw-in {
   from {
@@ -147,7 +147,7 @@ function useDefault() {
   color: var(--md-on-surface);
   border-radius: 22px 22px 0 0;
   box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.22);
-  animation: tw-up 0.26s cubic-bezier(0.22, 0.8, 0.24, 1);
+  animation: tw-up var(--m-sheet-in) var(--ease-emphasized);
 }
 @keyframes tw-up {
   from {
@@ -200,7 +200,10 @@ function useDefault() {
   border: 1.5px solid var(--md-outline);
   background: var(--md-surface);
   text-align: left;
-  transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
+  transition:
+    border-color var(--m-icon) var(--ease-standard),
+    transform var(--m-press) var(--ease-standard),
+    box-shadow var(--m-icon) var(--ease-standard);
 }
 .tw-card:active {
   transform: scale(0.98);

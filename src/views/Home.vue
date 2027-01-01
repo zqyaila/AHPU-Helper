@@ -8,6 +8,8 @@ import ActivityCard from '@/components/ActivityCard.vue'
 import AccountSheet from '@/components/AccountSheet.vue'
 import PullRefreshTip from '@/components/PullRefreshTip.vue'
 import { usePullRefresh } from '@/core/ui/pullRefresh'
+import { useSlidingIndicator } from '@/core/motion/useSlidingIndicator'
+import { motionSession, prefersReducedMotion, useDelayedFlag } from '@/core/motion'
 import { multiUser } from '@/env'
 import { getActivities, filterActivities, parseTime, relativeFromNow, type ListType } from '@/api'
 import type { Activity } from '@/api/types'
@@ -90,6 +92,50 @@ function isRemote(t: TabKey): t is 0 | 3 {
   return typeof t === 'number'
 }
 
+/* 栏目下划线：共享滑动指示器，按激活栏目按钮的真实位置计算 */
+const segEl = ref<HTMLElement | null>(null)
+const { style: segStyle, ready: segReady } = useSlidingIndicator(
+  segEl,
+  () => segEl.value?.querySelector<HTMLElement>('.seg-item.on') || null,
+  () => [activeType.value, tabs.length]
+)
+
+/* 栏目切换：内容轻微方向性淡入；快速连点只保留最后一次 */
+const tabFx = ref('')
+let tabFxRaf = 0
+function playTabFx(from: TabKey, to: TabKey) {
+  tabFx.value = ''
+  cancelAnimationFrame(tabFxRaf)
+  if (prefersReducedMotion()) return
+  const a = tabs.findIndex((x) => x.key === from)
+  const b = tabs.findIndex((x) => x.key === to)
+  if (a < 0 || b < 0 || a === b) return
+  const cls = b > a ? 'tab-from-right' : 'tab-from-left'
+  tabFxRaf = requestAnimationFrame(() => {
+    tabFx.value = cls
+  })
+}
+
+/* 列表首次入场错峰：每个栏目每次会话只播一次，返回/缓存不重播 */
+const staggerOn = ref<TabKey | ''>('')
+let staggerTimer: ReturnType<typeof setTimeout> | null = null
+function armStagger(t: TabKey) {
+  if (motionSession.homeTabs.has(String(t))) return
+  motionSession.homeTabs.add(String(t))
+  staggerOn.value = t
+  if (staggerTimer) clearTimeout(staggerTimer)
+  staggerTimer = setTimeout(() => {
+    if (staggerOn.value === t) staggerOn.value = ''
+    staggerTimer = null
+  }, 520)
+}
+function riseClass(idx: number) {
+  return staggerOn.value === activeType.value && idx < 6 ? 'm-list-rise' : ''
+}
+function riseStyle(idx: number) {
+  return staggerOn.value === activeType.value && idx < 6 ? { '--i': idx } : undefined
+}
+
 const isFavTab = computed(() => activeType.value === 'fav')
 const isSoonTab = computed(() => activeType.value === 'soon')
 /** 走服务端分页的栏目 */
@@ -141,6 +187,14 @@ const shown = computed<Activity[]>(() => {
   return remoteShown.value
 })
 
+watch(
+  () => [activeType.value, shown.value.length] as const,
+  ([t, n]) => {
+    if (n > 0) armStagger(t)
+  },
+  { immediate: false }
+)
+
 /** 当前栏目的总数（筛选前）：服务端=已拉取条数，收藏=收藏数，即将报名=扫到的条数 */
 const rawCount = computed(() => {
   if (isFavTab.value) return favItems.value.length
@@ -156,6 +210,8 @@ const loadingFirst = computed(() => {
   const t = activeType.value
   return isRemote(t) && states[t] === 'loading' && !shown.value.length
 })
+/** 骨架屏延迟 140ms 出现：快速/缓存的请求直接出内容，不闪一下骨架 */
+const showSkeleton = useDelayedFlag(() => loadingFirst.value, 140)
 const hasMore = computed(() => {
   if (isSoonTab.value) return !soonExhausted.value
   const t = activeType.value
@@ -217,7 +273,9 @@ watch(sentinel, (el, _, cleanup) => {
 
 function switchTab(t: TabKey) {
   if (activeType.value === t) return
+  const from = activeType.value
   activeType.value = t
+  playTabFx(from, t)
   // 切换 Tab 时恢复筛选，避免"查看全部"状态带到其它 Tab 造成误解
   ignoreFilter.value = false
   if (isRemote(t)) {
@@ -243,9 +301,16 @@ function goSettings() {
 
 async function refresh() {
   const t = activeType.value
-  if (isRemote(t)) await load(t, true)
-  else if (t === 'soon') await scanSoon({ reset: true })
-  else favTick.value++
+  if (isRemote(t)) {
+    await load(t, true)
+    return !errors[t]
+  }
+  if (t === 'soon') {
+    await scanSoon({ reset: true })
+    return !soonError.value
+  }
+  favTick.value++
+  return true
 }
 
 /* ---------- 上滑刷新（拉到底部后继续上滑触发当前栏目重新加载） ---------- */
@@ -256,7 +321,8 @@ const {
   snap: pullSnap,
   onStart: onPullStart,
   onMove: onPullMove,
-  onEnd: onPullEnd
+  onEnd: onPullEnd,
+  onCancel: onPullCancel
 } = usePullRefresh(refresh)
 
 /* 下拉刷新（覆盖整页根节点手势：到顶下拉 + 到底上滑两套互不干扰） */
@@ -267,7 +333,8 @@ const {
   snap: pullDownSnap,
   onStart: onPullDownStart,
   onMove: onPullDownMove,
-  onEnd: onPullDownEnd
+  onEnd: onPullDownEnd,
+  onCancel: onPullDownCancel
 } = usePullRefresh(refresh, { direction: 'down' })
 
 function handleTouchStart(e: TouchEvent) {
@@ -281,6 +348,10 @@ function handleTouchMove(e: TouchEvent) {
 function handleTouchEnd() {
   onPullEnd()
   onPullDownEnd()
+}
+function handleTouchCancel() {
+  onPullCancel()
+  onPullDownCancel()
 }
 
 /** 老账号可能还没识别学院（旧版本只存了单数 college），进首页时补一次 */
@@ -506,7 +577,7 @@ onBeforeUnmount(() => {
     @touchstart.passive="handleTouchStart"
     @touchmove.passive="handleTouchMove"
     @touchend.passive="handleTouchEnd"
-    @touchcancel.passive="handleTouchEnd"
+    @touchcancel.passive="handleTouchCancel"
   >
     <header class="hd campus-head">
       <h1>第二课堂</h1>
@@ -536,7 +607,8 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div class="seg">
+    <div ref="segEl" class="seg">
+      <span class="seg-ind" :class="{ ready: segReady }" :style="segStyle" aria-hidden="true"><i /></span>
       <button
         v-for="t in tabs"
         :key="t.key"
@@ -570,7 +642,8 @@ onBeforeUnmount(() => {
       {{ ignoreFilter ? '恢复筛选' : `有 ${hiddenCount} 个被筛选隐藏，点此查看全部` }}
     </button>
 
-    <div v-if="loadingFirst" class="list">
+    <div v-if="loadingFirst && !showSkeleton" class="list" :class="tabFx" aria-hidden="true"></div>
+    <div v-else-if="showSkeleton" class="list" :class="tabFx" aria-busy="true">
       <div v-for="i in 4" :key="i" class="sk-card">
         <div class="skeleton sk-img" />
         <div class="sk-body">
@@ -581,13 +654,13 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-else-if="errorMsg && !shown.length" class="empty">
+    <div v-else-if="errorMsg && !shown.length" class="empty" :class="tabFx">
       <Glyph name="alert" :size="36"/>
       <p>{{ errorMsg }}</p>
       <button class="btn btn-tonal btn-sm" @click="refresh">重试</button>
     </div>
 
-    <div v-else-if="!shown.length" class="empty">
+    <div v-else-if="!shown.length" class="empty" :class="tabFx">
       <Glyph :name="isFavTab ? 'star' : isSoonTab ? 'clock' : 'inbox'" :size="36"/>
       <p v-if="hiddenCount">当前结果均被筛选隐藏</p>
       <p v-else-if="isSoonTab">
@@ -610,8 +683,8 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 我的收藏：纯本地数据 -->
-    <div v-else-if="isFavTab" class="list">
-      <div v-for="f in favItems" :key="f.acid" class="fav-item">
+    <div v-else-if="isFavTab" class="list" :class="tabFx">
+      <div v-for="(f, idx) in favItems" :key="f.acid" class="fav-item" :class="riseClass(idx)" :style="riseStyle(idx)">
         <ActivityCard :a="f.snap" @open="openFav(f)" />
         <div class="fav-bar">
           <button class="rm" @click="onRemove(f.acid)">移除</button>
@@ -620,8 +693,8 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 即将报名：全校扫描结果，可就地收藏 -->
-    <div v-else-if="isSoonTab" class="list">
-      <div v-for="a in soonShown" :key="a.acid" class="fav-item">
+    <div v-else-if="isSoonTab" class="list" :class="tabFx">
+      <div v-for="(a, idx) in soonShown" :key="a.acid" class="fav-item" :class="riseClass(idx)" :style="riseStyle(idx)">
         <ActivityCard :a="a" @open="open(a)" />
         <div class="fav-bar">
           <button v-if="favMap.has(a.acid)" class="fav-add" @click="onRemove(a.acid)">已收藏 · 取消</button>
@@ -641,8 +714,15 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-else class="list">
-      <ActivityCard v-for="a in remoteShown" :key="a.acid" :a="a" @open="open" />
+    <div v-else class="list" :class="tabFx">
+      <ActivityCard
+        v-for="(a, idx) in remoteShown"
+        :key="a.acid"
+        :a="a"
+        :class="riseClass(idx)"
+        :style="riseStyle(idx)"
+        @open="open"
+      />
       <div v-if="!errorMsg" ref="sentinel" class="sentinel">
         <span v-if="states[curRemote] === 'loading'">加载中…</span>
         <span v-else-if="!hasMore">— 已加载全部 {{ rawCount }} 条 —</span>
@@ -665,10 +745,21 @@ onBeforeUnmount(() => {
 .avatar img {width:38px;height:38px;object-fit:cover;border-radius:50%}
 .avatar.open {outline:2px solid var(--md-primary)}
 .acc-dot {position:absolute;right:-4px;top:-4px;background:var(--md-primary);color:var(--md-on-primary);border-radius:18px;font:600 10px/17px var(--font);min-width:17px}
-.seg {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--md-outline)}
-.seg-item {font-size:clamp(13px,3.7vw,15px);height:44px;padding:0;color:var(--md-on-surface-2);position:relative}
+.seg {position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--md-outline)}
+.seg-ind {position:absolute;left:0;top:0;z-index:0;pointer-events:none;opacity:0;transition:transform var(--m-tab-fast) var(--ease-natural)}
+.seg-ind.ready {opacity:1}
+.seg-ind i {position:absolute;left:50%;bottom:0;width:22px;height:3px;margin-left:-11px;border-radius:4px;background:var(--md-primary)}
+.seg-item {position:relative;z-index:1;font-size:clamp(13px,3.7vw,15px);height:44px;padding:0;color:var(--md-on-surface-2);background:transparent;transition:color var(--m-icon) var(--ease-standard),transform var(--m-press) var(--ease-standard)}
 .seg-item.on {font-weight:700;color:var(--md-primary)}
-.seg-item.on::after {content:'';display:block;position:absolute;width:22px;bottom:-1px;left:50%;transform:translateX(-50%);height:3px;background:currentColor;border-radius:4px}
+.seg-item:active {transform:scale(0.96)}
+.tab-from-right {animation:tab-in-right var(--m-tab-fast) var(--ease-natural) both}
+.tab-from-left {animation:tab-in-left var(--m-tab-fast) var(--ease-natural) both}
+@keyframes tab-in-right {from {opacity:0;transform:translateX(8px)} to {opacity:1;transform:none}}
+@keyframes tab-in-left {from {opacity:0;transform:translateX(-8px)} to {opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce) {
+  .tab-from-right,.tab-from-left {animation:none}
+  .seg-item:active {transform:none}
+}
 .filter-line {display:flex;justify-content:space-between;align-items:center;margin:9px 0}
 .filter-chip {display:flex;max-width:78%;align-items:center;gap:6px;min-height:36px;padding:0 10px;color:var(--md-on-surface-2);background:var(--md-surface-2);border-radius:10px;font-size:12px}
 .filter-chip svg {flex:none}
@@ -737,7 +828,7 @@ onBeforeUnmount(() => {
   height: 20px;
   border-radius: 10px;
   background: var(--md-outline);
-  transition: background 0.18s;
+  transition: background var(--m-icon) var(--ease-standard);
 }
 
 .thumb {
@@ -748,7 +839,7 @@ onBeforeUnmount(() => {
   height: 16px;
   border-radius: 50%;
   background: #fff;
-  transition: transform 0.18s;
+  transition: transform var(--m-icon) var(--ease-spring);
 }
 
 .sw input:checked + .track {

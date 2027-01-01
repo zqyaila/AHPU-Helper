@@ -1,9 +1,21 @@
 .card-item {
   display:grid;grid-template-columns:clamp(70px,21vw,100px) minmax(0,1fr) auto;
   padding:12px;column-gap:12px;text-align:left;align-items:center;
-  width:100%;min-width:0;background:var(--md-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-1)
+  width:100%;min-width:0;background:var(--md-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-1);
+  transform:scale(1);
+  transition:transform var(--m-release) var(--ease-spring),background var(--m-icon) var(--ease-standard);
+  -webkit-tap-highlight-color:transparent;
 }
-.card-item:active {background:var(--md-surface-2)}
+.card-item:active {
+  background:var(--md-surface-2);
+  transform:scale(var(--m-card-press-scale,0.985));
+  transition-duration:var(--m-press);
+  transition-timing-function:var(--ease-standard);
+  filter:none;
+}
+@media (prefers-reduced-motion:reduce) {
+  .card-item,.card-item:active {transform:none}
+}
 .thumb {height:84px;overflow:hidden;border-radius:var(--radius-md);background:var(--md-surface-2)}
 .thumb img {width:100%;height:100%;display:block;object-fit:cover;filter:var(--cover-filter,none)}
 .body,.meta {min-width:0}

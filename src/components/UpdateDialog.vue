@@ -176,7 +176,7 @@ const tip = computed(() => {
   justify-content: center;
   padding: 22px 20px calc(var(--safe-bottom, 0px) + 22px);
   background: color-mix(in srgb, var(--md-on-surface) 42%, transparent);
-  transition: opacity var(--motion-base) var(--ease-standard);
+  transition: opacity var(--m-dialog) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -352,7 +352,7 @@ const tip = computed(() => {
   border-radius: 999px;
   background: var(--md-primary);
   transform-origin: left center;
-  transition: transform 0.18s linear;
+  transition: transform var(--m-icon) linear;
 }
 
 .upd-detail {
@@ -456,18 +456,18 @@ const tip = computed(() => {
   opacity: 0;
 }
 .upd-enter-active .upd-card {
-  animation: upd-pop 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+  animation: upd-pop var(--m-dialog) var(--ease-emphasized);
 }
 .upd-leave-active .upd-card {
-  transform: scale(0.96) translateY(6px);
-  opacity: 0.4;
+  transform: scale(0.97) translateY(4px);
+  opacity: 0;
   transition:
-    transform 0.16s ease,
-    opacity 0.16s ease;
+    transform var(--m-dialog-out) var(--ease-standard),
+    opacity var(--m-dialog-out) var(--ease-standard);
 }
 @keyframes upd-pop {
   from {
-    transform: translateY(16px) scale(0.93);
+    transform: translateY(10px) scale(0.96);
     opacity: 0;
   }
   to {

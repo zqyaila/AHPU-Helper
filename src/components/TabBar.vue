@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { tabItems } from '@/store/tabOrder'
+import { useSlidingIndicator } from '@/core/motion/useSlidingIndicator'
 
-defineProps<{ active: string }>()
+const props = defineProps<{ active: string }>()
 const router = useRouter()
 
 const icons: Record<string, string> = {
@@ -18,10 +19,19 @@ const icons: Record<string, string> = {
 }
 
 /**
- * 四栏：首页 / 二课 / 教务 / 我的。
- * 顺序由「设置 → 底栏顺序」决定（tabState），所以这里不写死数组。
+ * 底栏：顺序/数量由「设置 → 底栏顺序」和模块开关决定，不写死固定栏数。
+ * 选中胶囊是唯一的共享滑动指示器，按当前激活按钮的实际位置计算。
  */
 const items = computed(() => tabItems())
+const barEl = ref<HTMLElement | null>(null)
+const indicator = useSlidingIndicator(
+  barEl,
+  () => barEl.value?.querySelector<HTMLElement>('.tab.on .ico') || null,
+  () => [props.active, items.value.map((it) => it.key).join(',')]
+)
+const capsuleStyle = indicator.style
+const capsuleReady = indicator.ready
+const capsuleMoving = indicator.moving
 
 function go(to: string) {
   router.push(to)
@@ -29,12 +39,21 @@ function go(to: string) {
 </script>
 
 <template>
-  <nav class="tabbar" aria-label="主导航">
+  <nav ref="barEl" class="tabbar" aria-label="主导航">
+    <span
+      class="tab-capsule"
+      :class="{ ready: capsuleReady }"
+      :style="capsuleStyle"
+      aria-hidden="true"
+    >
+      <i :class="{ moving: capsuleMoving }" />
+    </span>
     <button
       v-for="it in items"
       :key="it.key"
       class="tab"
       :class="{ on: active === it.key }"
+      :data-mkey="it.key"
       :aria-current="active === it.key ? 'page' : undefined"
       @click="go(it.to)"
     >
@@ -61,67 +80,85 @@ function go(to: string) {
   z-index: 50;
 }
 
+/* 共享滑动胶囊：外层只负责位移，内层负责拉伸，互不覆盖 transform */
+.tab-capsule {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  border-radius: var(--radius-full);
+  background: var(--md-primary-container);
+  transition: transform var(--m-tab) var(--ease-natural);
+}
+.tab-capsule.ready {
+  opacity: 1;
+}
+.tab-capsule i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: inherit;
+  transform: scaleX(1);
+  transition: transform var(--m-release) var(--ease-spring);
+}
+.tab-capsule i.moving {
+  transform: scaleX(1.1);
+}
+
 .tab {
   flex: 1;
+  min-width: 0;
   position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
   color: var(--md-on-surface-3);
-  transition: color var(--motion-fast) var(--ease-standard);
+  transition: color var(--m-icon) var(--ease-standard);
 }
 
 .tab.on {
   color: var(--md-primary);
 }
 
+.tab:active {
+  color: var(--md-primary);
+}
+
 .ico {
   position: relative;
-  z-index: 0;
   display: flex;
   padding: 3px 15px;
   border-radius: var(--radius-full);
   line-height: 0;
+  transform: translateY(0) scale(1);
   transition:
-    color var(--motion-fast) var(--ease-standard),
-    transform var(--motion-fast) var(--ease-standard);
-}
-
-/* 选中胶囊：从中间横向展开（只动 transform，成本低） */
-.ico::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: var(--radius-full);
-  background: var(--md-primary-container);
-  opacity: 0;
-  transform: scaleX(0.4);
-  transition:
-    transform var(--motion-base) var(--ease-emphasized),
-    opacity var(--motion-fast) var(--ease-standard);
+    color var(--m-icon) var(--ease-standard),
+    transform var(--m-release) var(--ease-spring);
 }
 
 .tab.on .ico {
   color: var(--md-on-primary-container);
+  transform: translateY(-1.5px) scale(1);
 }
 
-.tab.on .ico::before {
-  opacity: 1;
-  transform: scaleX(1);
-}
-
-.tab:active .ico,
-.tab.on:active .ico {
-  transform: scale(0.9);
+.tab:not(:disabled):active .ico {
+  transform: translateY(-1px) scale(0.92);
+  transition-duration: var(--m-press);
+  transition-timing-function: var(--ease-standard);
 }
 
 .lbl {
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.2px;
+  transition: color var(--m-icon) var(--ease-standard);
+  white-space: nowrap;
 }
 
 .tab.on .lbl {

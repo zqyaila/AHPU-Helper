@@ -10,6 +10,7 @@ import { useRouter } from 'vue-router'
 import { accountState, currentAccount, switchAccount } from '@/store/account'
 import { canQuickSwitch } from '@/store/campus'
 import { multiUser } from '@/env'
+import { pushSheetBack } from '@/core/ui/sheetBack'
 
 const props = defineProps<{ open: boolean; anchor?: HTMLElement | null }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -66,6 +67,8 @@ function go(path: string) {
   router.push(path)
 }
 
+let unregisterBack: (() => void) | null = null
+
 watch(
   () => props.open,
   (v) => {
@@ -73,16 +76,23 @@ watch(
       measure()
       window.addEventListener('scroll', close, true)
       window.addEventListener('resize', measure)
+      unregisterBack?.()
+      unregisterBack = pushSheetBack(close)
     } else {
       window.removeEventListener('scroll', close, true)
       window.removeEventListener('resize', measure)
+      unregisterBack?.()
+      unregisterBack = null
     }
-  }
+  },
+  { immediate: true }
 )
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', close, true)
   window.removeEventListener('resize', measure)
+  unregisterBack?.()
+  unregisterBack = null
 })
 </script>
 

@@ -192,15 +192,15 @@ onMounted(load)
       <div class="bottom-pad" />
     </div>
 
-    <div class="bar" v-if="!loading && !errMsg">
-      <button class="btn submit" :disabled="submitting || readonly" @click="doSubmit">
-        {{ readonly ? '已评价' : submitting ? '提交中…' : '提交评价' }}
-      </button>
-    </div>
+    <Teleport to="body">
+      <div class="bar" v-if="!loading && !errMsg">
+        <button class="btn submit" :disabled="submitting || readonly" @click="doSubmit">
+          {{ readonly ? '已评价' : submitting ? '提交中…' : '提交评价' }}
+        </button>
+      </div>
+    </Teleport>
 
-    <transition name="fade">
-      <div v-if="toast" class="toast">{{ toast }}</div>
-    </transition>
+    <Teleport to="body"><transition name="fade"><div v-if="toast" class="toast">{{ toast }}</div></transition></Teleport>
   </div>
 </template>
 
@@ -319,7 +319,7 @@ onMounted(load)
 .star {
   color: var(--md-surface-3);
   padding: 2px;
-  transition: transform 0.12s, color 0.15s;
+  transition: transform var(--m-press) var(--ease-standard), color var(--m-icon) var(--ease-standard);
 }
 
 .star.on {

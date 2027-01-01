@@ -543,9 +543,11 @@ onMounted(() => {
       </div>
     </div>
 
-    <transition name="toast">
-      <div v-if="toast" class="toast">{{ toast }}</div>
-    </transition>
+    <Teleport to="body">
+      <transition name="toast">
+        <div v-if="toast" class="toast">{{ toast }}</div>
+      </transition>
+    </Teleport>
   </div>
 </template>
 
@@ -1102,7 +1104,7 @@ onMounted(() => {
 }
 .toast-enter-active,
 .toast-leave-active {
-  transition: opacity 0.2s;
+  transition: opacity var(--m-icon) var(--ease-standard);
 }
 .toast-enter-from,
 .toast-leave-to {

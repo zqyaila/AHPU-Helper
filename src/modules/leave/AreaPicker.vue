@@ -7,7 +7,8 @@
  *
  * 交互：滚动吸附到中间那格即为选中；点某格也直接选。确认后回传 "省/市/区"。
  */
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { pushSheetBack } from '@/core/ui/sheetBack'
 import area from '@/data/area.json'
 
 const props = defineProps<{ modelValue?: string }>()
@@ -84,7 +85,13 @@ function pick(kind: Column, idx: number, el: HTMLElement | null) {
 
 // 首次渲染前恢复三级下标，避免省份从 0 滚过中间项时清空回显。
 applyInitial()
+let unregisterBack: (() => void) | null = null
+/** 关闭立即通知父级（关闭后重新打开必须重建选择器并回到已选位置，测试也校验这一行为） */
+function requestClose() {
+  emit('close')
+}
 onMounted(() => {
+  unregisterBack = pushSheetBack(requestClose)
   if (refP.value) refP.value.scrollTop = pi.value * ITEM_H
   if (refC.value) refC.value.scrollTop = ci.value * ITEM_H
   if (refD.value) refD.value.scrollTop = di.value * ITEM_H
@@ -92,15 +99,20 @@ onMounted(() => {
 
 function confirm() {
   emit('update:modelValue', value.value)
-  emit('close')
+  requestClose()
 }
+
+onBeforeUnmount(() => {
+  unregisterBack?.()
+  unregisterBack = null
+})
 </script>
 
 <template>
-  <div class="mask" @click.self="emit('close')">
+  <div class="mask" @click.self="requestClose">
     <div class="sheet">
       <div class="hd">
-        <button class="cancel" @click="emit('close')">取消</button>
+        <button class="cancel" @click="requestClose">取消</button>
         <b>选择目的地</b>
         <button class="ok" @click="confirm">确定</button>
       </div>
@@ -151,6 +163,13 @@ function confirm() {
   background: var(--md-surface);
   border-radius: 18px 18px 0 0;
   padding: 8px 12px calc(12px + var(--safe-bottom));
+  animation: ap-sheet-in var(--m-sheet-in) var(--ease-emphasized) both;
+}
+.mask { animation: ap-mask-in var(--m-sheet-in) var(--ease-standard) both; }
+@keyframes ap-mask-in { from { background-color: rgba(0, 0, 0, 0); } to { background-color: rgba(0, 0, 0, 0.42); } }
+@keyframes ap-sheet-in { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .sheet, .mask { animation: none; }
 }
 .hd {
   display: flex;

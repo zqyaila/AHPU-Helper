@@ -64,7 +64,7 @@ const ICONS: Record<DialogIcon, string> = {
   justify-content: center;
   padding: 26px 22px calc(var(--safe-bottom, 0px) + 26px);
   background: color-mix(in srgb, var(--md-on-surface) 42%, transparent);
-  transition: opacity var(--motion-base) var(--ease-standard);
+  transition: opacity var(--m-dialog) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -183,13 +183,13 @@ const ICONS: Record<DialogIcon, string> = {
   overflow-wrap: anywhere;
   cursor: pointer;
   transition:
-    transform 0.12s ease,
-    opacity 0.15s ease,
-    background 0.15s ease;
+    transform var(--m-press) var(--ease-standard),
+    opacity var(--m-release) var(--ease-standard),
+    background var(--m-icon) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
 }
 .dlg-btn:active {
-  transform: scale(0.965);
+  transform: scale(0.96);
 }
 
 .dlg-btn.ghost {
@@ -215,20 +215,25 @@ const ICONS: Record<DialogIcon, string> = {
 .dlg-leave-to {
   opacity: 0;
 }
+.dlg-leave-active {
+  transition-duration: var(--m-dialog-out);
+  pointer-events: none;
+}
+/* 进入与退出时长都跟随父层 / 令牌，避免父层先结束把子层动画截断 */
 .dlg-enter-active .dlg-card {
-  animation: dlg-pop 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+  animation: dlg-pop var(--m-dialog) var(--ease-emphasized);
 }
 .dlg-leave-active .dlg-card {
-  transform: scale(0.96);
-  opacity: 0.4;
+  transform: scale(0.97) translateY(4px);
+  opacity: 0;
   transition:
-    transform 0.16s ease,
-    opacity 0.16s ease;
+    transform var(--m-dialog-out) var(--ease-standard),
+    opacity var(--m-dialog-out) var(--ease-standard);
 }
 
 @keyframes dlg-pop {
   from {
-    transform: translateY(12px) scale(0.93);
+    transform: translateY(10px) scale(0.96);
     opacity: 0;
   }
   to {

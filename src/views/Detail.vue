@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { goBack } from '@/nav'
 import { showConfirm } from '@/core/ui/dialog'
@@ -7,7 +7,8 @@ import { getDetail, enrol, cancelEnrol, getPersonQdJl, parseTime, fmtTime, relat
 import type { ActivityDetail } from '@/api/types'
 import { seatNumber } from '@/features/activities/list'
 import { settings, humanMinutes } from '@/store/settings'
-import { currentAccount } from '@/store/account'
+import { currentAccount, currentUid } from '@/store/account'
+import { consumeCover, clearCover, playCoverMorph, rememberReturnCover } from '@/core/motion/sharedCover'
 import { saveReminder, getReminder } from '@/store/reminder'
 import { getSignCode, removeSignCode } from '@/store/signcode'
 import type { SignCode } from '@/store/signcode'
@@ -40,12 +41,55 @@ const errorMsg = ref('')
 const enrolling = ref(false)
 const toast = ref('')
 const showMembers = ref(false)
+/** 收藏图标只在真实结果落定后播放一次轻弹（不早于实际状态） */
+const favPop = ref(false)
+let favPopTimer: ReturnType<typeof setTimeout> | null = null
+function popFavIcon() {
+  favPop.value = false
+  requestAnimationFrame(() => {
+    favPop.value = true
+  })
+  if (favPopTimer) clearTimeout(favPopTimer)
+  favPopTimer = setTimeout(() => {
+    favPop.value = false
+    favPopTimer = null
+  }, 260)
+}
 const showRemind = ref(false)
 const remindEnrol = ref(settings.enrolLeadMinutes)
 const remindAct = ref(settings.actLeadMinutes)
 const remindOn = ref(false)
 
 const ac = computed<any>(() => detail.value?.ac || {})
+
+/* 封面共享元素转场：条件不满足时自动退回普通转场，不影响详情打开 */
+const coverEl = ref<HTMLImageElement | null>(null)
+let coverCancel: (() => void) | null = null
+function tryCoverMorph() {
+  const el = coverEl.value
+  if (!el || !el.complete || !el.naturalWidth || coverCancel) return
+  const origin = consumeCover(acid, String(currentUid.value || ''))
+  if (!origin) return
+  coverCancel = playCoverMorph(origin, el)
+  if (!coverCancel) return
+}
+watch(
+  () => ac.value?.HB,
+  async (hb) => {
+    if (!hb) return
+    await nextTick()
+    if (coverEl.value?.complete) tryCoverMorph()
+  },
+  { flush: 'post' }
+)
+onBeforeUnmount(() => {
+  if (favPopTimer) clearTimeout(favPopTimer)
+  // 返回列表时记录封面当前位置，列表卡片加载后从该位置收回；条件不满足时列表自然显示
+  coverCancel?.()
+  coverCancel = null
+  clearCover()
+  rememberReturnCover(acid, String(currentUid.value || ''), coverEl.value, coverEl.value?.parentElement || null)
+})
 
 const myMember = computed(() => {
   const xh = currentAccount.value?.xh
@@ -262,6 +306,8 @@ function toggleFav() {
     return
   }
   fav.value = on
+  fav.value = on
+  popFavIcon()
   showToast(on ? '已收藏' : '已取消收藏')
 }
 
@@ -495,7 +541,7 @@ onMounted(load)
       <button class="circle-btn" :class="{ on: remindOn }" @click="showRemind = true">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 4 1.5 5.5 1.5 5.5H5s1.5-1.5 1.5-5.5Z"/><path d="M10 18.5a2 2 0 0 0 4 0"/></svg>
       </button>
-      <button class="circle-btn" :class="{ on: fav }" aria-label="收藏" @click="toggleFav">
+      <button class="circle-btn" :class="{ on: fav, pop: favPop }" aria-label="收藏" @click="toggleFav">
         <svg viewBox="0 0 24 24" width="19" height="19" :fill="fav ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3.8 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8L3.6 9.9l5.8-.8L12 3.8Z"/></svg>
       </button>
     </div>
@@ -591,7 +637,7 @@ onMounted(load)
         </div>
 
         <div class="hero compact">
-          <img v-if="ac.HB" :src="ac.HB" alt="" />
+          <img v-if="ac.HB" ref="coverEl" :src="ac.HB" alt="" @load="tryCoverMorph" />
           <div v-else class="hero-ph">{{ (ac.NAME || '活')[0] }}</div>
           <div class="hero-mask" />
           <div class="hero-tags">
@@ -632,46 +678,52 @@ onMounted(load)
             <h2>报名名单 · {{ detail.member.length }} 人</h2>
             <svg :class="{ rot: showMembers }" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
           </button>
-          <div v-if="showMembers" class="members">
-            <div class="mrow" v-for="m in detail.member.slice(0, 100)" :key="m.XH">
-              <span class="mname">{{ m.BMR }}</span>
-              <span class="mst" :data-status="m.SPZTM">{{ m.SPZT }}</span>
+          <div class="members-collapse" :class="{ open: showMembers }" :inert="!showMembers || undefined">
+            <div class="members-clip">
+              <div class="members">
+                <div class="mrow" v-for="m in detail.member.slice(0, 100)" :key="m.XH">
+                  <span class="mname">{{ m.BMR }}</span>
+                  <span class="mst" :data-status="m.SPZTM">{{ m.SPZT }}</span>
+                </div>
+                <p v-if="detail.member.length > 100" class="more-tip">仅显示前 100 条</p>
+              </div>
             </div>
-            <p v-if="detail.member.length > 100" class="more-tip">仅显示前 100 条</p>
           </div>
         </section>
 
         <div class="bottom-space" />
       </div>
 
-      <div class="actionbar">
-        <div class="ab-info">
-          <span class="ab-k">{{ seemsEnrolled ? '我的状态' : '报名' }}</span>
-          <span class="ab-v">{{ seemsEnrolled ? buttonText : quotaText }}</span>
-          <span v-if="!seemsEnrolled && activePartners.length" class="ab-co">
-            同报 {{ activePartners.length }} 人
-          </span>
+      <Teleport to="body">
+        <div class="actionbar">
+          <div class="ab-info">
+            <span class="ab-k">{{ seemsEnrolled ? '我的状态' : '报名' }}</span>
+            <span class="ab-v">{{ seemsEnrolled ? buttonText : quotaText }}</span>
+            <span v-if="!seemsEnrolled && activePartners.length" class="ab-co">
+              同报 {{ activePartners.length }} 人
+            </span>
+          </div>
+
+          <button
+            v-if="seemsEnrolled"
+            class="btn ab-btn cancel-btn"
+            :disabled="cancelling"
+            @click="confirmCancel"
+          >
+            {{ cancelling ? '取消中…' : '取消报名' }}
+          </button>
+
+          <button
+            v-else
+            class="btn ab-btn"
+            :class="{ disabled: !canEnrolNow }"
+            :disabled="enrolling || !canEnrolNow"
+            @click="confirmEnrol"
+          >
+            {{ enrolling ? '提交中…' : buttonText }}
+          </button>
         </div>
-
-        <button
-          v-if="seemsEnrolled"
-          class="btn ab-btn cancel-btn"
-          :disabled="cancelling"
-          @click="confirmCancel"
-        >
-          {{ cancelling ? '取消中…' : '取消报名' }}
-        </button>
-
-        <button
-          v-else
-          class="btn ab-btn"
-          :class="{ disabled: !canEnrolNow }"
-          :disabled="enrolling || !canEnrolNow"
-          @click="confirmEnrol"
-        >
-          {{ enrolling ? '提交中…' : buttonText }}
-        </button>
-      </div>
+      </Teleport>
     </template>
 
     <!-- 提醒设置面板 -->
@@ -738,9 +790,11 @@ onMounted(load)
         </div>
     </BottomSheet>
 
-    <transition name="fade">
-      <div v-if="toast" class="toast">{{ toast }}</div>
-    </transition>
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="toast" class="toast">{{ toast }}</div>
+      </transition>
+    </Teleport>
   </div>
 </template>
 
@@ -771,6 +825,32 @@ onMounted(load)
   align-items: center;
   justify-content: center;
   box-shadow: var(--shadow-1);
+  transition:
+    transform var(--m-press) var(--ease-standard),
+    background var(--m-icon) var(--ease-standard),
+    color var(--m-icon) var(--ease-standard);
+}
+.circle-btn:active { transform: scale(0.92); }
+.circle-btn.pop svg { animation: fav-pop 240ms var(--ease-spring); }
+@keyframes fav-pop {
+  0% { transform: scale(0.82); }
+  55% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+.members-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--m-collapse) var(--ease-standard),
+    opacity var(--m-icon) var(--ease-standard);
+}
+.members-collapse.open { grid-template-rows: 1fr; opacity: 1; }
+.members-clip { min-height: 0; overflow: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .circle-btn:active { transform: none; }
+  .circle-btn.pop svg { animation: none; }
+  .members-collapse { transition: none; }
 }
 
 .circle-btn.on {
@@ -1156,7 +1236,7 @@ onMounted(load)
 
 .fold svg {
   color: var(--md-on-surface-3);
-  transition: transform 0.2s;
+  transition: transform var(--m-icon) var(--ease-spring);
 }
 
 .fold svg.rot {
@@ -1442,14 +1522,15 @@ onMounted(load)
   font-size: 15px;
   font-weight: 700;
 }
-.detail .actionbar {
+/* actionbar / toast 已 Teleport 到 body，避免路由转场 transform 改变 fixed 定位参照 */
+.actionbar {
   background: var(--md-surface-1);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   border-top: 1.5px solid var(--md-on-surface);
   padding: 10px 20px calc(10px + var(--safe-bottom));
 }
-.detail .ab-btn {
+.ab-btn {
   border-radius: 8px;
   height: 46px;
   font-weight: 700;

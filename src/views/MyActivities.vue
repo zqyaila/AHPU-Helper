@@ -250,8 +250,12 @@ const {
   snap: pullSnap,
   onStart: onPullStart,
   onMove: onPullMove,
-  onEnd: onPullEnd
-} = usePullRefresh(() => load(tab.value, true))
+  onEnd: onPullEnd,
+  onCancel: onPullCancel
+} = usePullRefresh(async () => {
+  await load(tab.value, true)
+  return !errorMsg.value
+})
 
 /* 下拉刷新（覆盖整页根节点手势：到顶下拉 + 到底上滑两套互不干扰） */
 const {
@@ -261,7 +265,8 @@ const {
   snap: pullDownSnap,
   onStart: onPullDownStart,
   onMove: onPullDownMove,
-  onEnd: onPullDownEnd
+  onEnd: onPullDownEnd,
+  onCancel: onPullDownCancel
 } = usePullRefresh(() => load(tab.value, true), { direction: 'down' })
 
 function handleTouchStart(e: TouchEvent) {
@@ -276,6 +281,10 @@ function handleTouchEnd() {
   onPullEnd()
   onPullDownEnd()
 }
+function handleTouchCancel() {
+  onPullCancel()
+  onPullDownCancel()
+}
 
 onMounted(() => load(tab.value))
 </script>
@@ -288,7 +297,7 @@ onMounted(() => load(tab.value))
     @touchstart.passive="handleTouchStart"
     @touchmove.passive="handleTouchMove"
     @touchend.passive="handleTouchEnd"
-    @touchcancel.passive="handleTouchEnd"
+    @touchcancel.passive="handleTouchCancel"
   >
     <header class="hd">
       <button class="back" @click="goBack()">
@@ -814,6 +823,16 @@ onMounted(() => load(tab.value))
   background: var(--md-surface);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-1);
+  transition:
+    transform var(--m-press) var(--ease-standard),
+    background var(--m-icon) var(--ease-standard);
+}
+.row:active {
+  transform: scale(0.985);
+  background: var(--md-surface-2);
+}
+@media (prefers-reduced-motion: reduce) {
+  .row:active { transform: none; }
 }
 
 .cover {

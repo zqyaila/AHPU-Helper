@@ -8,6 +8,7 @@ import './jw-login.mjs'
 await import('./leave.mjs')
 await import('./elect.mjs')
 await import('./elect-grab.mjs')
+await import('./motion.mjs')
 
 // 沿用构建用的 TS 转换及路径映射。只导入纯逻辑和状态，不启动应用或学校接口。
 const server = await createServer({

@@ -66,12 +66,15 @@ select {
   font-weight: 600;
   background: var(--md-primary);
   color: var(--md-on-primary);
-  transition: transform 0.12s ease, opacity 0.12s ease, background 0.2s;
+  transition:
+    transform var(--m-press) var(--ease-standard),
+    opacity var(--m-release) var(--ease-standard),
+    background var(--m-icon) var(--ease-standard);
   user-select: none;
 }
 
 .btn:active {
-  transform: scale(0.97);
+  transform: scale(var(--m-press-scale, 0.97));
   opacity: 0.92;
 }
 
@@ -213,7 +216,7 @@ select {
 
 /* 上滑刷新：拖拽时跟手，松手后内容回弹 */
 .pull-snap {
-  transition: transform var(--motion-base) var(--ease-standard);
+  transition: transform var(--m-page-in) var(--ease-natural);
 }
 
 /* 通用旋转加载（图标旋转用 .spin，带边框的圆环用 .spinner） */
@@ -291,6 +294,53 @@ button:not(:disabled):active {
 .activity-list { display: flex; flex-direction: column; gap: 12px }
 button:focus-visible, [role="button"]:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px }
 button:disabled { cursor: default }
+/* Qinglan Motion：轻量按压反馈（卡片/可点行）；按下 85ms，松手 180ms 回弹 */
+.m-press {
+  transition: transform var(--m-release) var(--ease-spring);
+  -webkit-tap-highlight-color: transparent;
+}
+.m-press:not(:disabled):active {
+  transform: scale(var(--m-press-scale, 0.97));
+  transition-duration: var(--m-press);
+  transition-timing-function: var(--ease-standard);
+}
+
+/* 列表错峰入场（首屏前几项，只播一次；--i 为序号） */
+.m-list-rise {
+  /* 用 backwards 而不是 both：结束后释放 transform，避免压住卡片的 :active 按压缩放 */
+  animation: m-list-rise var(--m-list) var(--ease-natural) backwards;
+  animation-delay: calc(var(--i, 0) * var(--m-stagger-step));
+}
+@keyframes m-list-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important }
+  .m-list-rise { animation: none; }
+}
+
+/* 主题切换降级过渡：仅在切换的 380ms 内启用，只过渡颜色类属性（不是 transition: all） */
+html.theme-fading,
+html.theme-fading body,
+html.theme-fading body *,
+html.theme-fading body *::before,
+html.theme-fading body *::after {
+  transition:
+    background-color var(--m-theme) var(--ease-standard),
+    color var(--m-theme) var(--ease-standard),
+    border-color var(--m-theme) var(--ease-standard),
+    fill var(--m-theme) var(--ease-standard),
+    stroke var(--m-theme) var(--ease-standard) !important;
+}
+
+/* 减少动态效果：保留状态反馈与加载指示，去掉位移/弹性/装饰动画 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .pull-snap, .m-press { transition: none !important; }
+  .m-press:not(:disabled):active { transform: none; }
 }

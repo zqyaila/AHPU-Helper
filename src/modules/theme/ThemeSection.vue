@@ -106,8 +106,14 @@ function refresh() {
   packs.value = listPacks()
 }
 
-function choose(id: string) {
-  if (!setPack(id)) return
+function originOf(e?: Event) {
+  const m = e as MouseEvent | undefined
+  if (m && Number.isFinite(m.clientX) && Number.isFinite(m.clientY)) return { x: m.clientX, y: m.clientY }
+  return undefined
+}
+
+function choose(id: string, e?: Event) {
+  if (!setPack(id, originOf(e))) return
   notice.value = ''
   errors.value = []
   warnList.value = []
@@ -205,7 +211,7 @@ async function del(p: ThemeSummary) {
         :key="m.key"
         class="chip-opt"
         :class="{ on: themeState.mode === m.key }"
-        @click="setMode(m.key)"
+        @click="setMode(m.key, originOf($event))"
       >
         {{ m.label }}
       </button>
@@ -220,8 +226,8 @@ async function del(p: ThemeSummary) {
         :class="{ on: p.id === currentPack }"
         role="button"
         tabindex="0"
-        @click="choose(p.id)"
-        @keydown.enter="choose(p.id)"
+        @click="choose(p.id, $event)"
+        @keydown.enter="choose(p.id, $event)"
       >
         <span class="dots">
           <i :style="{ background: p.swatches.surface }" />
@@ -357,10 +363,12 @@ async function del(p: ThemeSummary) {
   font-weight: 600;
   border: 1px solid transparent;
   transition:
-    background-color 0.15s var(--ease-standard),
-    color 0.15s var(--ease-standard),
-    border-color 0.15s var(--ease-standard);
+    background-color var(--m-icon) var(--ease-standard),
+    color var(--m-icon) var(--ease-standard),
+    border-color var(--m-icon) var(--ease-standard),
+    transform var(--m-press) var(--ease-standard);
 }
+.chip-opt:active { transform: scale(0.96); }
 .chip-opt.on {
   background: var(--md-primary-container);
   color: var(--md-on-primary-container);
@@ -385,8 +393,10 @@ async function del(p: ThemeSummary) {
   border: 1.5px solid var(--md-outline);
   background: var(--md-surface-1);
   text-align: left;
-  transition: border-color 0.15s, background 0.15s;
+  transition: border-color var(--m-icon) var(--ease-standard), background var(--m-icon) var(--ease-standard), transform var(--m-press) var(--ease-standard);
 }
+.pack:active { transform: scale(0.98); }
+@media (prefers-reduced-motion: reduce) { .pack:active, .chip-opt:active { transform: none; } }
 .pack.on {
   border-color: var(--md-primary);
   background: var(--md-primary-container);

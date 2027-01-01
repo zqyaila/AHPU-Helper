@@ -116,7 +116,7 @@ async function logout() {
       </button>
     </header>
 
-    <div class="profile card">
+    <div class="profile card" :key="currentUid">
       <div class="pf-top">
         <div class="ava">
           <img v-if="avatar" :src="avatar" alt="" />
@@ -134,15 +134,15 @@ async function logout() {
 
       <div class="pf-stats">
         <button class="st" @click="go('/my?tab=mine')">
-          <span class="st-v">{{ totalCount ?? '—' }}</span>
+          <span class="st-v" :key="'c' + (totalCount ?? 'x')">{{ totalCount ?? '—' }}</span>
           <span class="st-k">活动</span>
         </button>
         <button class="st" @click="go('/my?tab=grade')">
-          <span class="st-v">{{ totalXs ?? '—' }}</span>
+          <span class="st-v" :key="'x' + (totalXs ?? 'x')">{{ totalXs ?? '—' }}</span>
           <span class="st-k">学时</span>
         </button>
         <button class="st" @click="go('/my?tab=pj')">
-          <span class="st-v" :class="{ warn: pendingNum > 0 }">{{ pendingNum ?? '—' }}</span>
+          <span class="st-v" :class="{ warn: pendingNum > 0 }" :key="'p' + (pendingNum ?? 'x')">{{ pendingNum ?? '—' }}</span>
           <span class="st-k">待评价</span>
         </button>
       </div>
@@ -205,7 +205,16 @@ async function logout() {
 
 <style scoped>
 .card {padding:16px;margin-bottom:15px}
-.profile {background:linear-gradient(120deg,var(--md-primary-container),var(--md-surface));padding:20px 18px 14px}
+.profile {background:linear-gradient(120deg,var(--md-primary-container),var(--md-surface));padding:20px 18px 14px;animation:pf-in var(--m-list) var(--ease-natural) both}
+.st-v {animation:num-in var(--m-release) var(--ease-natural) both}
+.mi {transition:background var(--m-icon) var(--ease-standard),transform var(--m-press) var(--ease-standard)}
+.mi:active {background:var(--md-surface-2);transform:scale(.985)}
+@keyframes pf-in {from {opacity:0;transform:translateY(6px)} to {opacity:1;transform:none}}
+@keyframes num-in {from {opacity:.35;transform:translateY(2px)} to {opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce) {
+  .profile,.st-v {animation:none}
+  .mi:active {transform:none}
+}
 .pf-top,.board-hd,.mi,.rc-row,.problem {display:flex;align-items:center;gap:12px}
 .ava {flex:none;width:60px;height:60px;border-radius:50%;display:grid;place-items:center;font-size:24px;font-weight:600;overflow:hidden;color:var(--md-on-primary);background:var(--md-primary)}
 .ava img {width:100%;height:100%;object-fit:cover}

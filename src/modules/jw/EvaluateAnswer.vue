@@ -165,10 +165,12 @@ onMounted(() => load())
       </template>
     </div>
 
-    <footer v-if="page" class="bar">
-      <button class="b-ghost" :disabled="submitting" @click="submit('storage')">暂存</button>
-      <button class="b-main" :disabled="submitting" @click="submit('finish')">{{ submitting ? '提交中…' : '提交评教' }}</button>
-    </footer>
+    <Teleport to="body">
+      <footer v-if="page" class="bar">
+        <button class="b-ghost" :disabled="submitting" @click="submit('storage')">暂存</button>
+        <button class="b-main" :disabled="submitting" @click="submit('finish')">{{ submitting ? '提交中…' : '提交评教' }}</button>
+      </footer>
+    </Teleport>
   </div>
 </template>
 

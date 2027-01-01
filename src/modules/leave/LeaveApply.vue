@@ -341,7 +341,8 @@ onMounted(async () => {
           <span>是否离校</span>
           <input v-model="outStatus" type="checkbox" :disabled="needOut" />
         </label>
-        <template v-if="outStatus">
+        <div class="out-collapse" :class="{ open: outStatus }" :inert="!outStatus || undefined">
+          <div class="out-inner">
           <button class="field pick" @click="areaOpen = true">
             <span>目的地（省/市/区）</span>
             <b>{{ address || '点击选择' }}</b>
@@ -350,7 +351,8 @@ onMounted(async () => {
             <span>紧急联系电话（{{ mobile.length }}/11 位）</span>
             <input :value="phone" v-on="phoneEvents" type="tel" inputmode="numeric" placeholder="11 位手机号，不能填自己" />
           </label>
-        </template>
+          </div>
+        </div>
       </section>
 
       <section class="card-sec">
@@ -508,6 +510,35 @@ onMounted(async () => {
 }
 .ap-name {
   font-weight: 600;
+  animation: ap-in var(--m-icon) var(--ease-natural) both;
+}
+/* 离校字段：展开/收起双向动画，内容保持原有响应式绑定，不做延迟卸载 */
+.out-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--m-collapse) var(--ease-standard),
+    opacity var(--m-icon) var(--ease-standard);
+}
+.out-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.out-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.thumb {
+  animation: ap-in var(--m-icon) var(--ease-natural) both;
+}
+@keyframes ap-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .out-collapse { transition: none; }
+  .ap-name, .thumb { animation: none; }
 }
 .retry-flow {
   display: block;

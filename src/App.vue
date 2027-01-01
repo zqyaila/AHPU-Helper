@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { handleTopSheetBack } from '@/core/ui/sheetBack'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Capacitor } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
@@ -102,6 +103,8 @@ function watchBackButton() {
       closeUpdatePrompt()
       return
     }
+    // 底部弹层（提醒设置、签到码、课程详情、审批说明等）：先关最上层，不可关闭时只消费不穿透
+    if (handleTopSheetBack()) return
     if (canGoBack()) {
       router.back()
       return
@@ -194,9 +197,8 @@ onMounted(async () => {
 .nav-back-enter-active {
   background: var(--md-surface-1);
   transition:
-    transform var(--motion-base) var(--ease-standard),
-    opacity var(--motion-base) var(--ease-standard);
-  will-change: transform, opacity;
+    transform var(--m-page-in) var(--ease-natural),
+    opacity var(--m-page-in) var(--ease-standard);
 }
 .nav-forward-leave-active,
 .nav-back-leave-active {
@@ -207,30 +209,36 @@ onMounted(async () => {
   background: var(--md-surface-1);
   pointer-events: none;
   transition:
-    transform var(--motion-leave) var(--ease-standard),
-    opacity var(--motion-leave) var(--ease-standard);
+    transform var(--m-page-out) var(--ease-exit),
+    opacity var(--m-page-out) var(--ease-standard);
+}
+/* 只在过渡进行中提升合成层，结束后释放 */
+.nav-forward-enter-active,
+.nav-back-enter-active,
+.nav-forward-leave-active,
+.nav-back-leave-active {
   will-change: transform, opacity;
 }
 .nav-forward-enter-from {
-  transform: translateX(24px);
-  opacity: 0.4;
+  transform: translateX(22px);
+  opacity: 0.55;
 }
 .nav-forward-leave-to {
-  transform: translateX(-14px);
+  transform: translateX(-12px);
   opacity: 0;
 }
 .nav-back-enter-from {
-  transform: translateX(-24px);
-  opacity: 0.4;
+  transform: translateX(-22px);
+  opacity: 0.55;
 }
 .nav-back-leave-to {
-  transform: translateX(14px);
+  transform: translateX(12px);
   opacity: 0;
 }
 
 /* 底栏栏目切换/替换：旧页立即让位，新页只做 0.12s 淡入 */
 .nav-fade-enter-active {
-  transition: opacity var(--motion-fast) var(--ease-standard);
+  transition: opacity var(--m-tab-fast) var(--ease-standard);
 }
 .nav-fade-leave-active {
   position: absolute;
@@ -258,7 +266,7 @@ onMounted(async () => {
   font-size: 12.5px;
   font-weight: 600;
   box-shadow: var(--shadow-2);
-  animation: revive-in 0.24s ease-out;
+  animation: revive-in var(--m-tab-fast) var(--ease-natural);
 }
 
 @keyframes revive-in {

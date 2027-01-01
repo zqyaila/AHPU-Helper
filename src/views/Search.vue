@@ -5,11 +5,20 @@ import { goBack } from '@/nav'
 import Glyph from '@/components/Glyph.vue'
 import { mergePage } from '@/features/activities/list'
 import ActivityCard from '@/components/ActivityCard.vue'
+import { useDelayedFlag } from '@/core/motion'
+import { useTextInput } from '@/core/ui/textInput'
 import { searchByName } from '@/api'
 import type { Activity } from '@/api/types'
 
 const router = useRouter()
 const kw = ref('')
+const {
+  el: kwEl,
+  events: kwEvents,
+  startPoll: kwStartPoll,
+  stopPoll: kwStopPoll,
+  reset: kwReset
+} = useTextInput(kw)
 const list = ref<Activity[]>([])
 const loading = ref(false)
 const searched = ref(false)
@@ -17,6 +26,29 @@ const errorMsg = ref('')
 const page = ref(0)
 const nomore = ref(false)
 const history = ref<string[]>([])
+/** 骨架屏延迟 140ms 出现，避免快速搜索闪一下 */
+const skShow = useDelayedFlag(() => loading.value && !list.value.length, 140)
+
+/* 新一轮搜索前 6 条结果轻微错峰入场；翻页追加不重播 */
+const riseOn = ref(false)
+let riseTimer: ReturnType<typeof setTimeout> | null = null
+function armRise() {
+  riseOn.value = false
+  if (riseTimer) clearTimeout(riseTimer)
+  requestAnimationFrame(() => {
+    riseOn.value = true
+  })
+  riseTimer = setTimeout(() => {
+    riseOn.value = false
+    riseTimer = null
+  }, 520)
+}
+function riseClass(idx: number) {
+  return riseOn.value && idx < 6 ? 'm-list-rise' : ''
+}
+function riseStyle(idx: number) {
+  return riseOn.value && idx < 6 ? { '--i': idx } : undefined
+}
 
 const K_HIS = 'erke.search.history.v1'
 
@@ -60,6 +92,9 @@ watch(() => kw.value.trim(), k => {
   if (k) timer = setTimeout(() => doSearch(true), 380)
 }, { flush: 'sync' })
 onBeforeUnmount(invalidate)
+onBeforeUnmount(() => {
+  if (riseTimer) clearTimeout(riseTimer)
+})
 
 function onEnter(e: KeyboardEvent) {
   if (e.isComposing) return
@@ -79,6 +114,7 @@ async function doSearch(reset = false) {
     const data = await searchByName(k, index)
     if (generation !== active) return
     list.value = mergePage(reset ? [] : list.value, data)
+    if (reset) armRise()
     nomore.value = !data.length
     page.value = index + 1
     searched.value = true
@@ -115,14 +151,18 @@ onMounted(loadHistory)
       <div class="searchbox">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
         <input
-          v-model="kw"
+          ref="kwEl"
+          :value="kw"
+          v-on="kwEvents"
           type="search"
           placeholder="搜索活动名称"
           enterkeyhint="search"
           aria-label="活动名称"
+          @focus="kwStartPoll"
+          @blur="kwStopPoll"
           @keydown.enter="onEnter"
         />
-        <button v-if="kw" class="clear" aria-label="清空输入" @click="kw = ''">✕</button>
+        <button v-if="kw" class="clear" aria-label="清空输入" @click="kwReset()">✕</button>
       </div>
     </header>
 
@@ -142,7 +182,8 @@ onMounted(loadHistory)
       </div>
     </div>
 
-    <div v-if="loading && !list.length" class="list">
+    <div v-if="loading && !list.length && !skShow" class="list" aria-hidden="true"></div>
+    <div v-else-if="loading && !list.length" class="list" aria-busy="true">
       <div v-for="i in 3" :key="i" class="sk-card">
         <div class="skeleton sk-img" />
         <div class="sk-body">
@@ -164,7 +205,14 @@ onMounted(loadHistory)
     </div>
 
     <div v-else-if="list.length" class="list">
-      <ActivityCard v-for="a in list" :key="a.acid" :a="a" @open="open" />
+      <ActivityCard
+        v-for="(a, idx) in list"
+        :key="a.acid"
+        :a="a"
+        :class="riseClass(idx)"
+        :style="riseStyle(idx)"
+        @open="open"
+      />
       <div class="more">
         <span v-if="errorMsg" role="status">{{ errorMsg }}</span>
         <button v-if="!nomore" class="btn btn-ghost btn-sm" :disabled="loading" @click="doSearch(false)">
