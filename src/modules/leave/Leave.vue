@@ -23,8 +23,10 @@ import {
   detailLeave,
   withdrawLeave,
   isActiveLeave,
+  canReportLeave,
   leaveTypes,
   type LeaveDetail,
+  type LeaveItem,
   type ApplyCondition
 } from './api'
 import { withLeave } from '@/core/auth/tickets'
@@ -225,16 +227,32 @@ const reportErr = ref('')
 const reportAddr = ref('')
 const dormSaving = ref(false)
 
-/** 允许销假的状态文案（详情用 reportStatus 再判断是否已销过） */
-const REPORTABLE = ['正在休假中', '已完成', '销假逾期']
-
-/** 能不能销假：已完成/正在休假中且还没销过 */
+/**
+ * 能不能销假（离校返校销假）：结合审批码、进行阶段、是否已销过与时间窗口判断。
+ * 不能只看状态文案：审批通过的假在休假期间可能仍显示「审批通过」。
+ */
 const canReport = computed(() => {
-  const t = detail.value?.statusText || ''
-  if (!detail.value) return false
-  if (detail.value.reportStatus != null) return false
-  return REPORTABLE.includes(t)
+  const d = detail.value
+  if (!d) return false
+  return canReportLeave({
+    status: d.status,
+    actStatus: d.actStatus,
+    reportStatus: d.reportStatus,
+    start: d.start,
+    end: d.end
+  })
 })
+
+/** 列表行是否显示「销假」入口（同样按阶段与是否已销假判断，点进去还会用详情再核对一次） */
+function rowCanReport(r: LeaveItem): boolean {
+  return canReportLeave({
+    status: r.status,
+    actStatus: r.actStatus,
+    reportStatus: r.reportStatus,
+    start: r.start,
+    end: r.end
+  })
+}
 
 /* 销假面板打开时把物理返回键交给它（先关面板，不直接退出请假页） */
 let unregisterReportBack: (() => void) | null = null
@@ -465,11 +483,11 @@ onMounted(() => {
             <div class="i-act">
               <span v-if="r.earlyEnd" class="mini-tag">已提前结束</span>
               <button
-                v-if="REPORTABLE.includes(r.statusText)"
+                v-if="rowCanReport(r)"
                 class="mini-btn report"
                 @click.stop="openDetail(r.id, true)"
               >
-                销假
+                去销假
               </button>
               <button
                 v-if="r.actStatus === 6"

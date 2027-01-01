@@ -39,6 +39,7 @@ const { upsertAccount } = await server.ssrLoadModule('/src/store/account.ts')
 const { saveCampus } = await server.ssrLoadModule('/src/store/campus.ts')
 const { registerTicketProvider } = await server.ssrLoadModule('/src/core/auth/tickets.ts')
 const { normalizePhone, textEvents } = await server.ssrLoadModule('/src/modules/leave/form.ts')
+const { canReportLeave, isReportDone } = await server.ssrLoadModule('/src/modules/leave/api.ts')
 await server.close()
 
 // 内存渲染器只需保存表单属性与子节点；scrollTop 不自动吸附，便于发现主动抢滚动的代码。
@@ -323,4 +324,27 @@ test('请假：用户 CA 仅在 Android 调试资源的请假域名生效', () =
   assert.equal(domains.length, 1)
   assert.match(domains[0], /cleartextTrafficPermitted="false"/)
   assert.match(domains[0], /<domain includeSubdomains="false">ahpu\.campusphere\.net<\/domain>/)
+})
+
+test('请假销假资格：审批通过/正在休假中可销假，已销假/待审批/驳回/未开始不可，历史已完成限 14 天', () => {
+  const now = new Date('2027-01-01T12:00:00').getTime()
+  assert.equal(isReportDone(0), false)
+  assert.equal(isReportDone('0'), false)
+  assert.equal(isReportDone(null), false)
+  assert.equal(isReportDone(1), true)
+  // 审批通过(2) 且进行阶段为正在休假中(dstStatus=6)，reportStatus=0 仍应可销假
+  assert.equal(canReportLeave({ status: 2, actStatus: 6, reportStatus: 0, start: '2027-01-01 08:00', end: '2027-01-03 08:00', now }), true)
+  // 列表 status=6 / actStatus=6
+  assert.equal(canReportLeave({ status: 6, actStatus: 6, reportStatus: null, start: '2027-01-01 08:00', end: '2027-01-03 08:00', now }), true)
+  // 已销假后不再显示
+  assert.equal(canReportLeave({ status: 6, actStatus: 6, reportStatus: 1, start: '2027-01-01 08:00', end: '2027-01-03 08:00', now }), false)
+  // 待审批 / 驳回 / 已过期不可销假
+  assert.equal(canReportLeave({ status: 1, actStatus: 5, start: '2027-01-01 08:00', end: '2027-01-03 08:00', now }), false)
+  assert.equal(canReportLeave({ status: 3, actStatus: 4, start: '2027-01-01 08:00', end: '2027-01-03 08:00', now }), false)
+  assert.equal(canReportLeave({ status: 2, actStatus: 100, start: '2027-01-01 08:00', end: '2027-01-03 08:00', now }), false)
+  // 未到开始时间不可提前销假
+  assert.equal(canReportLeave({ status: 2, actStatus: 5, start: '2027-01-05 08:00', end: '2027-01-06 08:00', now }), false)
+  // 已完成/审批通过：14 天内可销假，超期不给按钮
+  assert.equal(canReportLeave({ status: 4, actStatus: 8, start: '2026-12-28 08:00', end: '2026-12-30 08:00', now }), true)
+  assert.equal(canReportLeave({ status: 4, actStatus: 8, start: '2026-11-01 08:00', end: '2026-11-02 08:00', now }), false)
 })

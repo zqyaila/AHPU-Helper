@@ -334,6 +334,8 @@ export interface LeaveItem {
   /** 列表里没有；详情才有 */
   duration?: string
   createTime?: string
+  /** 销假状态（原始值，空/0 视为未销假） */
+  reportStatus?: unknown
   raw: any
 }
 
@@ -456,6 +458,7 @@ export async function listLeaves(cred: LeaveCred, page = 1, size = 20): Promise<
       /** 提前结束过 */
       earlyEnd: String(x.isEarlyEnd) === '1',
       statusText: statusText(x),
+      reportStatus: x.reportStatus,
       raw: x
     }))
   }
@@ -488,8 +491,11 @@ export interface LeaveDetail {
   statusText: string
   /** 服务端标了"已逾期"：审批没在假期结束前完成 */
   overdue: boolean
-  /** 销假状态：null 未销假 */
+  /** 销假状态：null 未销假（兼容服务端返回 0 也视为未销假） */
   reportStatus: number | null
+  /** 审批码与进行阶段原始值（销假资格判断用） */
+  status: number
+  actStatus: number
   withdrawable: boolean
   attaches: { url: string; type: number }[]
   logs: { time: string; text: string; status: number }[]
@@ -532,7 +538,9 @@ export async function detailLeave(cred: LeaveCred, id: string, device: string): 
     approver: String(x.approverName || ''),
     statusText: statusText({ status: Number(x.status), actStatus: Number(x.dstStatus) }),
     overdue: x.isOverdue === true,
-    reportStatus: x.reportStatus == null ? null : Number(x.reportStatus),
+    reportStatus: x.reportStatus == null || x.reportStatus === '' ? null : Number(x.reportStatus),
+    status: Number(x.status),
+    actStatus: Number(x.dstStatus),
     // 服务端 allowWithdraw 只管"流程上允许"，已完成的假它也给 1，所以要再按状态排除
     withdrawable: Number(d?.condition?.allowWithdraw) === 1 && canWithdraw({ status: Number(x.status), dstStatus: Number(x.dstStatus) }),
     attaches: (x.applyAttach || []).map((a: any) => ({ url: String(a.url || ''), type: Number(a.type) || 1 })),
@@ -674,6 +682,54 @@ export async function reportLeave(
     latitude: String(p.lat),
     longitude: String(p.lng)
   })
+}
+
+/**
+ * 服务端销假状态是否表示"已经销过假"。
+ * 兼容 null/undefined/'' 与 0/-1 等未销假标记：只有大于 0 或明确的真值才算出已销假。
+ */
+export function isReportDone(v: unknown): boolean {
+  if (v == null || v === '') return false
+  if (typeof v === 'boolean') return v
+  const n = Number(v)
+  if (Number.isFinite(n)) return n > 0
+  const t = String(v).trim().toLowerCase()
+  return !!t && t !== 'false' && t !== 'null' && t !== '0'
+}
+
+/**
+ * 这条请假现在能不能销假（离校返校报到）。
+ *
+ * 不能只看 statusText：审批通过(2) 的假在休假期间可能仍显示「审批通过」，
+ * 而进行阶段在详情是 dstStatus、列表是 actStatus（6 正在休假中 / 7 销假逾期 / 8 已完成）。
+ * - 已销过假（reportStatus > 0）不给按钮；
+ * - 待审批/待提交/已驳回/撤销/过期不给按钮；
+ * - 正在休假中/销假逾期始终可销假；已完成或审批通过已开始的，仅保留最近 14 天内可销假，避免历史记录都出现按钮；
+ * - 未到开始时间不显示。
+ */
+export function canReportLeave(s: {
+  status?: number
+  actStatus?: number
+  reportStatus?: unknown
+  start?: string
+  end?: string
+  now?: number
+}): boolean {
+  const now = s.now ?? Date.now()
+  if (isReportDone(s.reportStatus)) return false
+  const st = Number(s.status)
+  const act = Number(s.actStatus)
+  if ([0, 1, 3, 10].includes(st)) return false
+  if ([4, 10, 100].includes(act)) return false
+  if ([6, 7].includes(st) || [6, 7].includes(act)) return true
+  if (st === 2 || st === 9 || st === 4 || act === 8) {
+    const start = leaveTime(s.start)
+    const end = leaveTime(s.end)
+    if (start && now < start - 3600_000) return false
+    if (end && now - end > 14 * 864e5) return false
+    return !!(start || end) || act === 8
+  }
+  return false
 }
 
 /** 撤销请假：{id, type, operType:2}，operType=2 就是撤销 */
