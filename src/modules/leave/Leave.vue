@@ -229,7 +229,7 @@ const dormSaving = ref(false)
 
 /**
  * 能不能销假（离校返校销假）：结合审批码、进行阶段、是否已销过与时间窗口判断。
- * 不能只看状态文案：审批通过的假在休假期间可能仍显示「审批通过」。
+ * 同时用审批码与进行阶段判断：status 常为 2（审批通过），进行阶段才是 5/6/7/8。
  */
 const canReport = computed(() => {
   const d = detail.value

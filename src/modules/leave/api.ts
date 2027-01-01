@@ -378,12 +378,11 @@ const ACT_TEXT: Record<number, string> = {
 
 export function statusText(item: any): string {
   const st = Number(item?.status)
-  if (!Number.isNaN(st) && STATUS_TEXT[st]) return STATUS_TEXT[st]
-
-  // 详情里进行阶段叫 dstStatus，列表里叫 actStatus
+  // 待审批(1) 优先显示审批中；其余以进行阶段为准（详情 dstStatus，列表 actStatus）
+  if (st === 1) return STATUS_TEXT[1]
   const act = Number(item?.actStatus ?? item?.dstStatus)
   if (!Number.isNaN(act) && ACT_TEXT[act]) return ACT_TEXT[act]
-
+  if (!Number.isNaN(st) && STATUS_TEXT[st]) return STATUS_TEXT[st]
   return '未知状态'
 }
 

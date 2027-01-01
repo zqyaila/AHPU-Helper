@@ -39,7 +39,7 @@ const { upsertAccount } = await server.ssrLoadModule('/src/store/account.ts')
 const { saveCampus } = await server.ssrLoadModule('/src/store/campus.ts')
 const { registerTicketProvider } = await server.ssrLoadModule('/src/core/auth/tickets.ts')
 const { normalizePhone, textEvents } = await server.ssrLoadModule('/src/modules/leave/form.ts')
-const { canReportLeave, isReportDone } = await server.ssrLoadModule('/src/modules/leave/api.ts')
+const { canReportLeave, isReportDone, statusText } = await server.ssrLoadModule('/src/modules/leave/api.ts')
 await server.close()
 
 // 内存渲染器只需保存表单属性与子节点；scrollTop 不自动吸附，便于发现主动抢滚动的代码。
@@ -347,4 +347,14 @@ test('请假销假资格：审批通过/正在休假中可销假，已销假/待
   // 已完成/审批通过：14 天内可销假，超期不给按钮
   assert.equal(canReportLeave({ status: 4, actStatus: 8, start: '2026-12-28 08:00', end: '2026-12-30 08:00', now }), true)
   assert.equal(canReportLeave({ status: 4, actStatus: 8, start: '2026-11-01 08:00', end: '2026-11-02 08:00', now }), false)
+})
+
+test('请假状态文案：待审批优先，其余看进行阶段（详情 dstStatus / 列表 actStatus），不再把休假中显示成审批通过', () => {
+  assert.equal(statusText({ status: 1, actStatus: 5 }), '待审批')
+  assert.equal(statusText({ status: 2, dstStatus: 6 }), '正在休假中')
+  assert.equal(statusText({ status: 2, dstStatus: 5 }), '即将休假')
+  assert.equal(statusText({ status: 2, dstStatus: 7 }), '销假逾期')
+  assert.equal(statusText({ status: 4, actStatus: 8 }), '已完成')
+  assert.equal(statusText({ status: 3, actStatus: 4 }), '已驳回')
+  assert.equal(statusText({ status: 99, actStatus: 99 }), '未知状态')
 })
