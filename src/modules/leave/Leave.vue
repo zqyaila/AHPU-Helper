@@ -9,7 +9,7 @@
  * 不算「不能请假」：否则明明能请假的人会被一句查询失败拦在表单外面，
  * 而真正准确的拦截在提交时的 checkOnceLeave。
  */
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   basicInfo,
@@ -28,6 +28,7 @@ import {
   type ApplyCondition
 } from './api'
 import { withLeave } from '@/core/auth/tickets'
+import { pushSheetBack } from '@/core/ui/sheetBack'
 import { goBack } from '@/nav'
 import BottomSheet from '@/components/BottomSheet.vue'
 import { showConfirm } from '@/core/ui/dialog'
@@ -175,7 +176,7 @@ async function terminate(id: string, typeName: string) {
   terminating.value = ''
 }
 
-async function openDetail(id: string) {
+async function openDetail(id: string, forReport = false) {
   if (!id) return
   detailOpen.value = true
   detailLoading.value = true
@@ -187,6 +188,8 @@ async function openDetail(id: string) {
     detailErr.value = String(e?.message || e)
   }
   detailLoading.value = false
+  // 列表点「销假」进入：详情确认「还没销假且处于可销假状态」后直接弹销假面板；已销过则只展示详情
+  if (forReport && canReport.value) openReport()
 }
 
 function closeDetail() {
@@ -222,13 +225,31 @@ const reportErr = ref('')
 const reportAddr = ref('')
 const dormSaving = ref(false)
 
+/** 允许销假的状态文案（详情用 reportStatus 再判断是否已销过） */
+const REPORTABLE = ['正在休假中', '已完成', '销假逾期']
+
 /** 能不能销假：已完成/正在休假中且还没销过 */
 const canReport = computed(() => {
   const t = detail.value?.statusText || ''
   if (!detail.value) return false
   if (detail.value.reportStatus != null) return false
-  return ['正在休假中', '已完成', '销假逾期'].includes(t)
+  return REPORTABLE.includes(t)
 })
+
+/* 销假面板打开时把物理返回键交给它（先关面板，不直接退出请假页） */
+let unregisterReportBack: (() => void) | null = null
+watch(reportOpen, (open) => {
+  if (unregisterReportBack) {
+    unregisterReportBack()
+    unregisterReportBack = null
+  }
+  if (open) unregisterReportBack = pushSheetBack(() => { reportOpen.value = false })
+})
+onBeforeUnmount(() => {
+  unregisterReportBack?.()
+  unregisterReportBack = null
+})
+
 
 /**
  * 请假类型 code：优先用列表/详情解析时带出的 typeCode，
@@ -444,6 +465,13 @@ onMounted(() => {
             <div class="i-act">
               <span v-if="r.earlyEnd" class="mini-tag">已提前结束</span>
               <button
+                v-if="REPORTABLE.includes(r.statusText)"
+                class="mini-btn report"
+                @click.stop="openDetail(r.id, true)"
+              >
+                销假
+              </button>
+              <button
                 v-if="r.actStatus === 6"
                 class="mini-btn"
                 :disabled="terminating === r.id"
@@ -486,6 +514,14 @@ onMounted(() => {
             </template>
 
             <button
+              v-if="canReport"
+              class="withdraw report"
+              @click="openReport"
+            >
+              销假（回到学校报到）
+            </button>
+
+            <button
               v-if="detail.statusText === '正在休假中'"
               class="withdraw end"
               :disabled="!!terminating"
@@ -512,7 +548,8 @@ onMounted(() => {
         </div>
     </BottomSheet>
 
-    <!-- 销假 -->
+    <!-- 销假：传送到 body 并盖在详情弹层之上 -->
+    <Teleport to="body">
     <div v-if="reportOpen" class="rpt-mask" @click.self="reportOpen = false">
       <div class="rpt">
         <h3>销假</h3>
@@ -542,6 +579,7 @@ onMounted(() => {
         <button class="rpt-cancel" @click="reportOpen = false">取消</button>
       </div>
     </div>
+    </Teleport>
 
     <Teleport to="body">
       <transition name="toast">
@@ -584,6 +622,11 @@ onMounted(() => {
 }
 .mini-btn:disabled {
   opacity: 0.6;
+}
+.mini-btn.report {
+  background: color-mix(in srgb, var(--md-primary) 14%, transparent);
+  border-color: color-mix(in srgb, var(--md-primary) 55%, transparent);
+  font-weight: 600;
 }
 .why {
   display: block;
@@ -647,7 +690,7 @@ onMounted(() => {
 .rpt-mask {
   position: fixed;
   inset: 0;
-  z-index: 75;
+  z-index: 120;
   background: rgba(0, 0, 0, 0.45);
   display: flex;
   align-items: flex-end;
