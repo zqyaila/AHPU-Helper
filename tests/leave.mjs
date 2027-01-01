@@ -40,6 +40,7 @@ const { saveCampus } = await server.ssrLoadModule('/src/store/campus.ts')
 const { registerTicketProvider } = await server.ssrLoadModule('/src/core/auth/tickets.ts')
 const { normalizePhone, textEvents } = await server.ssrLoadModule('/src/modules/leave/form.ts')
 const { canReportLeave, isReportDone, statusText } = await server.ssrLoadModule('/src/modules/leave/api.ts')
+const geoMath = await server.ssrLoadModule('/src/modules/leave/geoMath.ts')
 await server.close()
 
 // 内存渲染器只需保存表单属性与子节点；scrollTop 不自动吸附，便于发现主动抢滚动的代码。
@@ -357,4 +358,34 @@ test('请假状态文案：待审批优先，其余看进行阶段（详情 dstS
   assert.equal(statusText({ status: 4, actStatus: 8 }), '已完成')
   assert.equal(statusText({ status: 3, actStatus: 4 }), '已驳回')
   assert.equal(statusText({ status: 99, actStatus: 99 }), '未知状态')
+})
+
+test('请假销假位置：WGS-84→BD-09 换算后落在学校范围，范围外给出距离且不提交', () => {
+  const wgs = { lat: 31.341, lng: 118.412 }
+  const bd = geoMath.wgs84ToBd09(wgs.lat, wgs.lng)
+  // 安徽工程大学周边：BD-09 相对 WGS-84 有约 0.002/0.011 度的偏移
+  assert.ok(bd.lat - wgs.lat > 0.0005 && bd.lat - wgs.lat < 0.01)
+  assert.ok(bd.lng - wgs.lng > 0.004 && bd.lng - wgs.lng < 0.02)
+
+  // 学校配置的销假范围坐标是百度坐标：用换算后的坐标构造范围（370 米）
+  const place = { address: '安徽工程大学', longitude: bd.lng, latitude: bd.lat, radius: 370 }
+  const inside = geoMath.locateInReportPlaces(wgs, [place])
+  assert.equal(inside.inScope, true)
+  assert.equal(inside.place.address, '安徽工程大学')
+  assert.ok(Math.abs(inside.latitude - bd.lat) < 1e-6 && Math.abs(inside.longitude - bd.lng) < 1e-6)
+  // 若原始定位本身已是百度坐标，直接可用
+  const rawBd = geoMath.locateInReportPlaces({ lat: bd.lat, lng: bd.lng }, [place])
+  assert.equal(rawBd.inScope, true)
+
+  // 范围外：不通过，返回最近地点与距离供提示
+  const farPlace = { address: '校本部', longitude: bd.lng + 0.05, latitude: bd.lat + 0.05, radius: 300 }
+  const outside = geoMath.locateInReportPlaces(wgs, [farPlace])
+  assert.equal(outside.inScope, false)
+  assert.ok(outside.distance > 300)
+  assert.equal(outside.place.address, '校本部')
+
+  // 没有配置范围时不限制，但仍换算成 BD-09
+  const noPlace = geoMath.locateInReportPlaces(wgs, [])
+  assert.equal(noPlace.inScope, true)
+  assert.ok(Math.abs(noPlace.latitude - bd.lat) < 1e-6)
 })

@@ -336,6 +336,8 @@ export interface LeaveItem {
   createTime?: string
   /** 销假状态（原始值，空/0 视为未销假） */
   reportStatus?: unknown
+  /** 列表里的离校标记（out=1 表示离校，离校假返校后需要销假） */
+  outSchool: boolean
   raw: any
 }
 
@@ -458,6 +460,7 @@ export async function listLeaves(cred: LeaveCred, page = 1, size = 20): Promise<
       earlyEnd: String(x.isEarlyEnd) === '1',
       statusText: statusText(x),
       reportStatus: x.reportStatus,
+      outSchool: String(x.out ?? x.outStatus ?? '') === '1' || x.out === true || x.outStatus === true,
       raw: x
     }))
   }
@@ -495,6 +498,14 @@ export interface LeaveDetail {
   /** 审批码与进行阶段原始值（销假资格判断用） */
   status: number
   actStatus: number
+  /** 服务端是否允许/需要销假（detailOther.isReport === '1'） */
+  reportEnabled: boolean
+  /** 销假范围（百度 BD-09 坐标与半径） */
+  reportPlaces: { address: string; longitude: number; latitude: number; radius: number }[]
+  /** 销假类型 code 与是否需销假审批 */
+  leaveCode: number | null
+  reportApply: number
+  reportApplyExplain: string
   withdrawable: boolean
   attaches: { url: string; type: number }[]
   logs: { time: string; text: string; status: number }[]
@@ -540,6 +551,18 @@ export async function detailLeave(cred: LeaveCred, id: string, device: string): 
     reportStatus: x.reportStatus == null || x.reportStatus === '' ? null : Number(x.reportStatus),
     status: Number(x.status),
     actStatus: Number(x.dstStatus),
+    reportEnabled: String(d?.isReport ?? '') === '1' || d?.isReport === true,
+    reportPlaces: (Array.isArray(d?.reportPlaces) ? d.reportPlaces : []).map((p: any) => ({
+      address: String(p?.address || ''),
+      longitude: Number(p?.longitude),
+      latitude: Number(p?.latitude),
+      radius: Number(p?.radius)
+    })).filter((p: any) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude)),
+    leaveCode: Number.isFinite(Number(d?.leaveType?.code)) && Number(d?.leaveType?.code) > 0
+      ? Number(d.leaveType.code)
+      : (parseLeaveTypeCode(x) ?? parseLeaveTypeCode(d)),
+    reportApply: Number(d?.leaveType?.reportApply) || 0,
+    reportApplyExplain: String(d?.leaveType?.reportApplyExplain || ''),
     // 服务端 allowWithdraw 只管"流程上允许"，已完成的假它也给 1，所以要再按状态排除
     withdrawable: Number(d?.condition?.allowWithdraw) === 1 && canWithdraw({ status: Number(x.status), dstStatus: Number(x.dstStatus) }),
     attaches: (x.applyAttach || []).map((a: any) => ({ url: String(a.url || ''), type: Number(a.type) || 1 })),

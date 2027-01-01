@@ -24,6 +24,8 @@ import {
   withdrawLeave,
   isActiveLeave,
   canReportLeave,
+  isReportDone,
+  leaveTime,
   leaveTypes,
   type LeaveDetail,
   type LeaveItem,
@@ -31,11 +33,11 @@ import {
 } from './api'
 import { withLeave } from '@/core/auth/tickets'
 import { pushSheetBack } from '@/core/ui/sheetBack'
+import { locateInReportPlaces, type ScopeResult } from './geoMath'
 import { goBack } from '@/nav'
 import BottomSheet from '@/components/BottomSheet.vue'
 import { showConfirm } from '@/core/ui/dialog'
 import { deviceId } from '@/store/campus'
-import { currentUid } from '@/store/account'
 import { leavePageScope } from './cache'
 import { currentFix, reverseAddress } from './geo'
 
@@ -214,9 +216,12 @@ const withdrawing = ref(false)
 /* ---------------- 销假 ---------------- */
 const reportOpen = ref(false)
 const reportFix = ref<{ lat: number; lng: number } | null>(null)
+/** 坐标换算到百度坐标系后的提交值，以及当前是否落在学校销假范围 */
+const reportScope = ref<ScopeResult | null>(null)
 
 function openReport() {
   reportFix.value = null
+  reportScope.value = null
   reportAddr.value = ''
   reportErr.value = ''
   reportOpen.value = true
@@ -225,33 +230,37 @@ const reportBusy = ref('')
 const reportErr = ref('')
 /** 销假地址：逆地理查回来的结果，也允许手改——代理环境/无网时百度逆地理会失败 */
 const reportAddr = ref('')
-const dormSaving = ref(false)
 
 /**
- * 能不能销假（离校返校销假）：结合审批码、进行阶段、是否已销过与时间窗口判断。
- * 同时用审批码与进行阶段判断：status 常为 2（审批通过），进行阶段才是 5/6/7/8。
+ * 能不能销假（离校返校销假）：
+ * 以服务端 detailOther.isReport==='1' 为准（学校按请假类型/规则决定是否需要销假，离校假才会开启）；
+ * 再排除待审批、已驳回/撤销、已销过假与销假审批中。与官方前端 showReportButton 规则一致。
  */
 const canReport = computed(() => {
   const d = detail.value
   if (!d) return false
-  return canReportLeave({
-    status: d.status,
-    actStatus: d.actStatus,
-    reportStatus: d.reportStatus,
-    start: d.start,
-    end: d.end
-  })
+  if (!d.reportEnabled) return false
+  if (d.status === 1 || d.status === 3) return false
+  if (d.reportStatus === 1) return false // 销假审批中
+  if (isReportDone(d.reportStatus)) return false
+  return true
 })
 
-/** 列表行是否显示「销假」入口（同样按阶段与是否已销假判断，点进去还会用详情再核对一次） */
+/**
+ * 列表行是否显示「去销假」入口：列表接口没有 isReport，只能看离校标记 out=1，
+ * 再用阶段/时间做粗筛（已驳回/过期、未开始、超过 14 天的不显示）；点进去仍以详情 isReport 为准。
+ */
 function rowCanReport(r: LeaveItem): boolean {
-  return canReportLeave({
-    status: r.status,
-    actStatus: r.actStatus,
-    reportStatus: r.reportStatus,
-    start: r.start,
-    end: r.end
-  })
+  if (!r.outSchool) return false
+  if (r.status === 1 || r.status === 3 || r.status === 10) return false
+  if ([4, 10, 100].includes(r.actStatus)) return false
+  if (isReportDone(r.reportStatus)) return false
+  const start = leaveTime(r.start)
+  const end = leaveTime(r.end)
+  const now = Date.now()
+  if (start && now < start - 3600_000) return false
+  if (end && now - end > 14 * 864e5) return false
+  return true
 }
 
 /* 销假面板打开时把物理返回键交给它（先关面板，不直接退出请假页） */
@@ -288,22 +297,28 @@ async function resolveTypeCode(item: { typeCode?: number | null; typeName?: stri
 }
 
 /**
- * 销假。
- *
- * 取当前坐标 + 逆地理出地址，再提交销假。
+ * 取一次当前位置：原始定位是 WGS-84，学校销假范围与 /report 用的是百度 BD-09 坐标。
+ * 这里换算后先判断是否落在学校配置的销假范围内，并保留换算后的坐标用于提交。
  */
-/** 取一次当前位置，把坐标留住、地址填进输入框（可手动改） */
 async function pickFix() {
   if (reportBusy.value) return
   reportErr.value = ''
+  reportScope.value = null
   reportBusy.value = '定位中…'
   try {
     const fix = await currentFix()
-    reportFix.value = { lat: fix.lat, lng: fix.lng }
+    const scope = locateInReportPlaces(fix, detail.value?.reportPlaces || [])
+    reportScope.value = scope
+    reportFix.value = { lat: scope.latitude, lng: scope.longitude }
     const addr = await reverseAddress(fix)
     // 逆地理失败时给的是"当前位置(31.3, 118.4)"这种占位，别直接拿去当地址
     reportAddr.value = addr.startsWith('当前位置') ? '' : addr
-    if (!reportAddr.value) reportErr.value = '没查到地址，请手动填写你在的位置'
+    if (!scope.inScope) {
+      const where = scope.place?.address ? `最近：${scope.place.address}，` : ''
+      reportErr.value = `当前位置不在销假范围内（${where}约 ${Math.round(scope.distance)} 米），请进入销假范围后再销假`
+    } else if (!reportAddr.value) {
+      reportErr.value = '没查到地址，请手动填写你在的位置'
+    }
   } catch (e: any) {
     reportErr.value = String(e?.message || e)
   }
@@ -315,23 +330,30 @@ async function doReport() {
   reportErr.value = ''
   try {
     if (!reportFix.value) throw new Error('先点「取当前定位」拿到坐标')
+    if (reportScope.value && !reportScope.value.inScope) {
+      const s = reportScope.value
+      throw new Error(`当前位置不在销假范围内${s.place?.address ? `（${s.place.address}）` : ''}，约 ${Math.round(s.distance)} 米，请进入范围后再销假`)
+    }
     if (!reportAddr.value.trim()) throw new Error('请填写销假地址')
     const fix = reportFix.value
     const address = reportAddr.value.trim()
 
     reportBusy.value = '提交中…'
-    const code = await resolveTypeCode(detail.value)
+    const code = detail.value.leaveCode || (await resolveTypeCode(detail.value))
     const cfg = await withLeave((c) => typeCfg(c, code)).catch(() => null)
-    const approverWid =
-      String(detail.value.raw?.detail?.approverWid || detail.value.raw?.detail?.approverId || '')
+    const needApproval = Number(detail.value.reportApply || cfg?.reportApply) || 0
+    const approverWid = needApproval
+      ? String(detail.value.raw?.detail?.approverWid || detail.value.raw?.detail?.approverId || '')
+      : ''
 
     await withLeave((c) =>
       reportLeave(c, {
         id: detail.value!.id,
-        needApproval: Number(cfg?.reportApply) || 0,
+        needApproval,
         leaveType: code,
         reportLocation: address,
         approverWid,
+        explain: detail.value.reportApplyExplain || '',
         lat: fix.lat,
         lng: fix.lng
       })
@@ -523,6 +545,7 @@ onMounted(() => {
             <div class="kv" v-if="detail.approver"><span>审批人</span><b>{{ detail.approver }}</b></div>
             <div class="kv" v-if="detail.dorm"><span>宿舍</span><b>{{ detail.dorm }}</b></div>
             <div class="kv" v-if="detail.overdue"><span>提示</span><b class="warn-t">审批未在假期结束前完成（已逾期）</b></div>
+            <div class="kv" v-if="detail.reportStatus === 1"><span>销假</span><b>销假审批中</b></div>
 
             <template v-if="detail.attaches.length">
               <div class="sub-h">附件</div>
@@ -580,15 +603,25 @@ onMounted(() => {
           <span>销假地址（可修改）</span>
           <input v-model="reportAddr" type="text" placeholder="如：校本部-男生宿舍22号楼" />
         </label>
+        <p v-if="detail?.reportPlaces?.length" class="rpt-coord">
+          销假范围：{{ detail.reportPlaces.map((p) => p.address).filter(Boolean).join('、') || '学校配置范围' }}
+        </p>
         <p v-if="reportFix" class="rpt-coord">
           已取到坐标：{{ reportFix.lat.toFixed(5) }}, {{ reportFix.lng.toFixed(5) }}
+          <template v-if="reportScope?.inScope && reportScope.place">
+            · 在「{{ reportScope.place.address }}」范围内（约 {{ Math.round(reportScope.distance) }} 米）
+          </template>
         </p>
 
         <div class="rpt-row">
           <button class="rpt-btn ghost" :disabled="!!reportBusy" @click="pickFix">
             {{ reportBusy === '定位中…' ? '定位中…' : reportFix ? '重新定位' : '取当前定位' }}
           </button>
-          <button class="rpt-btn primary" :disabled="!!reportBusy || !reportFix" @click="doReport()">
+          <button
+            class="rpt-btn primary"
+            :disabled="!!reportBusy || !reportFix || (!!reportScope && !reportScope.inScope)"
+            @click="doReport"
+          >
             {{ reportBusy === '提交中…' ? '提交中…' : '用当前位置销假' }}
           </button>
         </div>
