@@ -39,7 +39,7 @@ const { upsertAccount } = await server.ssrLoadModule('/src/store/account.ts')
 const { saveCampus } = await server.ssrLoadModule('/src/store/campus.ts')
 const { registerTicketProvider } = await server.ssrLoadModule('/src/core/auth/tickets.ts')
 const { normalizePhone, textEvents } = await server.ssrLoadModule('/src/modules/leave/form.ts')
-const { canReportLeave, isReportDone, statusText } = await server.ssrLoadModule('/src/modules/leave/api.ts')
+const { canReportLeave, isReportDone, reportPayload, statusText } = await server.ssrLoadModule('/src/modules/leave/api.ts')
 const geoMath = await server.ssrLoadModule('/src/modules/leave/geoMath.ts')
 await server.close()
 
@@ -388,4 +388,25 @@ test('请假销假位置：WGS-84→BD-09 换算后落在学校范围，范围�
   const noPlace = geoMath.locateInReportPlaces(wgs, [])
   assert.equal(noPlace.inScope, true)
   assert.ok(Math.abs(noPlace.latitude - bd.lat) < 1e-6)
+})
+
+test('销假请求体：对齐官方明文分支，经纬度为数字（BD-09），不触发加密桥的设备绑定校验', () => {
+  const b = reportPayload({
+    id: 'abc', needApproval: 0, leaveType: 1, reportLocation: '安徽省芜湖市鸠江区北京中路',
+    approverWid: '', lat: 31.3468384, lng: 118.4235261, explain: ''
+  })
+  assert.deepEqual(b, {
+    id: 'abc', needApproval: 0, leaveType: '1', reportLocation: '安徽省芜湖市鸠江区北京中路',
+    approverWid: '', reportApplyExplain: '', reportAttach: [], uaIsCpadaily: false,
+    latitude: 31.3468384, longitude: 118.4235261
+  })
+  assert.equal(typeof b.latitude, 'number')
+  assert.equal(typeof b.longitude, 'number')
+  const need = reportPayload({
+    id: 'x', needApproval: 1, leaveType: 2, reportLocation: 'a', approverWid: '916115840',
+    lat: 31.346834549008143, lng: 118.4235211828541
+  })
+  assert.equal(need.needApproval, 1)
+  assert.equal(need.approverWid, '916115840')
+  assert.equal(need.leaveType, '2')
 })

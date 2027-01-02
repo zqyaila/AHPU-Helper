@@ -671,13 +671,45 @@ export async function applyLeave(cred: LeaveCred, p: ApplyInput) {
 /**
  * 销假（校外回来报到）。
  *
- * 请求体照请假前端的实现：
- *   { id, needApproval, leaveType, reportLocation(地址文本), approverWid,
- *     reportApplyExplain, reportAttach, uaIsCpadaily:false, latitude, longitude }
+ * 请求体照官方请假页 `home.9f952b1f.js` 的 `doSubmit` 明文分支（非今日校园容器、
+ * 没有 `window.mamp` 桥时走这里）逐个字段对齐：
+ *   { id, needApproval, leaveType: String(leaveCode), reportLocation,
+ *     approverWid, reportApplyExplain, reportAttach,
+ *     uaIsCpadaily: false, latitude, longitude }
  *
- * 关键点：`uaIsCpadaily:false` 是"原生 App 提交"分支，只有这个分支才认
- * latitude/longitude；地址文本仍然是必须的（为空会被判"销假位置信息为空"）。
+ * 关键点（2027-01-02 官方 JS + 抓包核对）：
+ * - `latitude` / `longitude` 是数字，来自百度定位（BD-09，和 reportPlaces 同一坐标系），
+ *   原样放进 JSON；不要转成字符串，也不要传 WGS-84 原始值。
+ * - `uaIsCpadaily: true` 时官方会把地址换成加密桥（bodyString），但服务端原生通道会做
+ *   账号↔设备绑定校验（抓包里官方 App 自己就因此被拒 2210990000「设备更换」），
+ *   所以这里固定走 `false` 的明文分支，靠经纬度落在 school reportPlaces 内通过校验。
+ * - `reportLocation` 必须是定位得到的地址文本，为空会被判「销假位置信息为空」。
  */
+export function reportPayload(p: {
+  id: string
+  needApproval: number
+  leaveType: number
+  reportLocation: string
+  approverWid: string
+  lat: number
+  lng: number
+  explain?: string
+  attaches?: { url: string; type: number }[]
+}) {
+  return {
+    id: p.id,
+    needApproval: p.needApproval ? 1 : 0,
+    leaveType: String(p.leaveType),
+    reportLocation: p.reportLocation,
+    approverWid: p.approverWid,
+    reportApplyExplain: p.explain || '',
+    reportAttach: p.attaches || [],
+    uaIsCpadaily: false,
+    latitude: Number(p.lat),
+    longitude: Number(p.lng)
+  }
+}
+
 export async function reportLeave(
   cred: LeaveCred,
   p: {
@@ -692,18 +724,7 @@ export async function reportLeave(
     attaches?: { url: string; type: number }[]
   }
 ) {
-  return leaveCall<any>(cred, '/report', {
-    id: p.id,
-    needApproval: p.needApproval ? 1 : 0,
-    leaveType: String(p.leaveType),
-    reportLocation: p.reportLocation,
-    approverWid: p.approverWid,
-    reportApplyExplain: p.explain || '',
-    reportAttach: p.attaches || [],
-    uaIsCpadaily: false,
-    latitude: String(p.lat),
-    longitude: String(p.lng)
-  })
+  return leaveCall<any>(cred, '/report', reportPayload(p))
 }
 
 /**
